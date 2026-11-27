@@ -1,0 +1,23 @@
+# build output
+/bin/
+/dist/
+coverage.out
+
+# local dev state and secrets: never commit
+/.dev/
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+kubeconfig
+*.kubeconfig
+
+# Go workspace lives one level up and is generated
+go.work
+go.work.sum
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
