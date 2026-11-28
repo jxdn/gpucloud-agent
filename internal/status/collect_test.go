@@ -15,6 +15,8 @@ import (
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	agentsync "github.com/jxdn/gpucloud-agent/internal/sync"
 )
 
 func node(name string, gpus string) *corev1.Node {
@@ -61,6 +63,18 @@ func TestCollectNoNodes(t *testing.T) {
 	require.Zero(t, st.GPUAllocatable)
 	require.NotNil(t, st.Endpoints, "encoded as [], not null")
 	require.NotNil(t, st.PresentEndpointIDs)
+}
+
+type fixedSync agentsync.State
+
+func (f fixedSync) State() agentsync.State { return agentsync.State(f) }
+
+func TestCollectWithSync(t *testing.T) {
+	src := NewCollector(fakeCluster("v1.34.2"), "dev").WithSync(fixedSync{AppliedRevision: 7, ApplyError: "apply Deployment/inf-a: boom"})
+	st, err := src.Collect(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(7), st.AppliedRevision)
+	require.Equal(t, "apply Deployment/inf-a: boom", st.ApplyError)
 }
 
 func TestCollectPages(t *testing.T) {

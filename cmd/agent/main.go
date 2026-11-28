@@ -3,8 +3,9 @@
 // It dials out to the hub only (spec 09 §9): it never listens for the hub.
 // Configuration is environment variables only (see internal/config). It
 // keeps a tunnel open to the hub (serving /healthz, /svc/ and the
-// impersonating /k8s/ proxy inside it), reports cluster facts, and serves a
-// local /healthz. The apply loop arrives in a later task (spec 09 §12).
+// impersonating /k8s/ proxy inside it), long-polls the desired state and
+// applies it in the workloads namespace, reports cluster facts and the
+// applied revision, and serves a local /healthz.
 package main
 
 import (
@@ -22,12 +23,14 @@ import (
 
 	"github.com/jxdn/gpucloud-api/tunnel"
 	"github.com/jxdn/gpucloud-api/version"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/jxdn/gpucloud-agent/internal/config"
 	"github.com/jxdn/gpucloud-agent/internal/handler"
 	"github.com/jxdn/gpucloud-agent/internal/status"
+	agentsync "github.com/jxdn/gpucloud-agent/internal/sync"
 )
 
 func main() {
@@ -52,8 +55,11 @@ type deps struct {
 	terminal bool // stderr is a terminal: text logs instead of JSON
 	// newKube returns the apiserver config (with the ServiceAccount
 	// credentials, for the kube proxy) and a client built from it.
-	newKube   func() (*rest.Config, kubernetes.Interface, error)
-	listening func(healthAddr string) // if set, called once /healthz is served
+	newKube func() (*rest.Config, kubernetes.Interface, error)
+	// newDynamic builds the dynamic client that applies the desired state
+	// from newKube's config; nil means dynamic.NewForConfig.
+	newDynamic func(*rest.Config) (dynamic.Interface, error)
+	listening  func(healthAddr string) // if set, called once /healthz is served
 }
 
 // run starts the agent and blocks until ctx is cancelled.
@@ -91,7 +97,31 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return err
 	}
 
-	reporter, err := status.NewReporter(status.ReporterOptions{
+	newDynamic := d.newDynamic
+	if newDynamic == nil {
+		newDynamic = func(rc *rest.Config) (dynamic.Interface, error) { return dynamic.NewForConfig(rc) }
+	}
+	dyn, err := newDynamic(kubeCfg)
+	if err != nil {
+		return fmt.Errorf("kubernetes dynamic client: %w", err)
+	}
+
+	var reporter *status.Reporter
+	poller, err := agentsync.NewPoller(agentsync.PollerOptions{
+		HubURL:            cfg.HubURL,
+		ClusterID:         cfg.ClusterID,
+		Token:             cfg.Token.Reveal(),
+		AgentVersion:      version.Version,
+		Transport:         cfg.HubTransport(),
+		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
+		Applier:           agentsync.NewApplier(dyn, cfg.WorkloadsNamespace, log),
+		OnApplied:         func() { reporter.Trigger() }, // set below, before the poller runs
+		Log:               log,
+	})
+	if err != nil {
+		return err
+	}
+	reporter, err = status.NewReporter(status.ReporterOptions{
 		HubURL:            cfg.HubURL,
 		ClusterID:         cfg.ClusterID,
 		Token:             cfg.Token.Reveal(),
@@ -99,7 +129,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		Transport:         cfg.HubTransport(),
 		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
 		Log:               log,
-	}, status.NewCollector(kube, version.Version))
+	}, status.NewCollector(kube, version.Version).WithSync(poller))
 	if err != nil {
 		return err
 	}
@@ -130,6 +160,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		defer close(reported)
 		reporter.Run(ctx)
 	}()
+	synced := make(chan struct{})
+	go func() {
+		defer close(synced)
+		poller.Run(ctx)
+	}()
 	tunnelErr := make(chan error, 1)
 	go func() {
 		err := runTunnel(ctx, cfg, h, log)
@@ -139,8 +174,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		tunnelErr <- err
 	}()
 	err = serveHealth(ctx, ln, log)
-	cancel() // stop the reporter and the tunnel too if the health listener failed
+	cancel() // stop the reporter, the poller and the tunnel too if the health listener failed
 	<-reported
+	<-synced
 	if terr := <-tunnelErr; terr != nil {
 		return terr
 	}

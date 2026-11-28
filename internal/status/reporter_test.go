@@ -351,23 +351,6 @@ func TestTriggerReportsNow(t *testing.T) {
 	hub.wait(t, 2)
 }
 
-func TestBackoff(t *testing.T) {
-	lo, hi := 2*time.Second, 30*time.Second
-	var got []time.Duration
-	var d time.Duration
-	for range 6 {
-		d = nextBackoff(d, lo, hi)
-		got = append(got, d)
-	}
-	require.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}, got)
-
-	for range 1000 {
-		j := jitter(10 * time.Second)
-		require.GreaterOrEqual(t, j, 8*time.Second)
-		require.LessOrEqual(t, j, 12*time.Second)
-	}
-}
-
 func TestAPIErrorText(t *testing.T) {
 	require.Equal(t, "nope", apiErrorText([]byte(`{"error":"nope","code":"x"}`)))
 	require.Equal(t, "plain text", apiErrorText([]byte("  plain text\n")))

@@ -10,6 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	agentsync "github.com/jxdn/gpucloud-agent/internal/sync"
 )
 
 // GPUResource is the extended resource summed into gpuAllocatable.
@@ -18,10 +20,16 @@ const GPUResource corev1.ResourceName = "nvidia.com/gpu"
 // nodePageSize bounds each node list call on big clusters.
 const nodePageSize = 500
 
+// SyncState is what the apply loop last did; *sync.Poller implements it.
+type SyncState interface {
+	State() agentsync.State
+}
+
 // Collector reads cluster facts from the Kubernetes API.
 type Collector struct {
 	client       kubernetes.Interface
 	agentVersion string
+	sync         SyncState // nil until WithSync
 }
 
 // NewCollector returns a Collector. agentVersion goes into every report.
@@ -29,9 +37,16 @@ func NewCollector(client kubernetes.Interface, agentVersion string) *Collector {
 	return &Collector{client: client, agentVersion: agentVersion}
 }
 
+// WithSync makes every report carry the apply loop's applied revision and
+// apply error (spec 09 §9.3). It returns c; call it before Collect is used.
+func (c *Collector) WithSync(s SyncState) *Collector {
+	c.sync = s
+	return c
+}
+
 // Collect returns the agent's status: Kubernetes version (discovery), node
-// count and the sum of allocatable nvidia.com/gpu. Endpoints and the applied
-// revision stay empty until the apply loop exists (T14, T15).
+// count, the sum of allocatable nvidia.com/gpu and, with WithSync, the
+// applied revision and apply error. Endpoints stay empty until T15.
 func (c *Collector) Collect(ctx context.Context) (api.AgentStatus, error) {
 	v, err := c.client.Discovery().ServerVersionWithContext(ctx)
 	if err != nil {
@@ -41,14 +56,19 @@ func (c *Collector) Collect(ctx context.Context) (api.AgentStatus, error) {
 	if err != nil {
 		return api.AgentStatus{}, err
 	}
-	return api.AgentStatus{
+	st := api.AgentStatus{
 		AgentVersion:       c.agentVersion,
 		KubernetesVersion:  v.GitVersion,
 		NodeCount:          nodes,
 		GPUAllocatable:     gpus,
 		Endpoints:          []api.EndpointStatus{},
 		PresentEndpointIDs: []string{},
-	}, nil
+	}
+	if c.sync != nil {
+		s := c.sync.State()
+		st.AppliedRevision, st.ApplyError = s.AppliedRevision, s.ApplyError
+	}
+	return st, nil
 }
 
 // countNodes lists nodes page by page and sums their allocatable GPUs.

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- T14: agent sync. New `internal/sync`: `Poller` long-polls `GET /agent/v1/desired?revision=N`
+  (bearer token + `X-Hub-Cluster-ID` + `X-Hub-Agent-Version`, 40 s timeout, no redirects, HTTPS
+  with the agent's CA pool; `200` applies, `204` polls again, `401` retries every 60 s, errors back
+  off 2 s to 30 s, a failed apply retries after 10 s; at least 1 s between polls). `lastApplied`
+  advances only after a fully successful apply. `Applier` decodes each object, rejects anything
+  but `apps/v1` Deployment / `v1` Service in the workloads namespace with `hub.local/managed=true`
+  (also duplicates and a state for another namespace), server-side applies the rest with field
+  manager `hub-agent` (force), then prunes managed Deployments/Services not in the state
+  (`planPrune`, background propagation); pruning is skipped when anything was rejected.
+  `Poller.State()` exposes the applied revision, apply error and endpoint IDs; the collector's
+  `WithSync` puts the first two in every report and the reporter is triggered after each apply.
+  Backoff helpers moved to `internal/backoff`.
 - T08 / AUTH-06: kube proxy. `/k8s/*` inside the tunnel requires exactly one valid
   `X-Hub-Identity-User` (`^hub:[a-z0-9-]+:[^,\s]{1,256}$`) and `X-Hub-Identity-Group`
   (`hub:admins`, `hub:operators` or `hub:viewers`), else `403`. It strips client

@@ -24,11 +24,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8sversion "k8s.io/apimachinery/pkg/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type syncBuffer struct {
@@ -119,6 +124,7 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 	reports := make(chan api.AgentStatus, 10)
 	sessions := make(chan *tunnel.Session, 10)
 	versions := make(chan string, 10)
+	polls := make(chan string, 10)
 	hub := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-Hub-Cluster-ID") != clusterID {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -132,6 +138,18 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 			versions <- r.Header.Get(tunnel.HeaderAgentVersion)
 			sessions <- s
 			<-s.Done()
+			return
+		}
+		if r.URL.Path == "/agent/v1/desired" {
+			polls <- r.URL.Query().Get("revision")
+			if r.URL.Query().Get("revision") != "0" {
+				<-r.Context().Done() // nothing newer: hold the long-poll
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"revision":3,"namespace":"hub-workloads","objects":[`+
+				`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"inf-a","namespace":"hub-workloads",`+
+				`"labels":{"hub.local/managed":"true","hub.local/endpoint-id":"ep-aaaaaaaaaa"}},"spec":{"replicas":1}}]}`)
 			return
 		}
 		if r.URL.Path != "/agent/v1/status" {
@@ -163,14 +181,25 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 	cs := fake.NewClientset(n)
 	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &k8sversion.Info{GitVersion: "v1.34.2"}
 
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: "apps", Version: "v1", Resource: "deployments"}: "DeploymentList",
+		{Version: "v1", Resource: "services"}:                   "ServiceList",
+	})
+	applied := make(chan k8stesting.PatchActionImpl, 10)
+	dyn.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		applied <- a.(k8stesting.PatchActionImpl)
+		return true, nil, nil
+	})
+
 	logs := &syncBuffer{}
 	addrc := make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, nil, func(k string) string { return env[k] }, io.Discard, logs, deps{
-			newKube:   fakeKube(cs),
-			listening: func(addr string) { addrc <- addr },
+			newKube:    fakeKube(cs),
+			newDynamic: func(*rest.Config) (dynamic.Interface, error) { return dyn, nil },
+			listening:  func(addr string) { addrc <- addr },
 		})
 	}()
 
@@ -190,6 +219,28 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 		require.Equal(t, 2, st.GPUAllocatable)
 	case <-time.After(10 * time.Second):
 		t.Fatalf("no status report\n%s", logs)
+	}
+
+	// The poller fetched revision 3, applied it in hub-workloads with the
+	// hub-agent field manager, polls on from 3, and the reporter says so.
+	select {
+	case pa := <-applied:
+		require.Equal(t, "hub-workloads", pa.GetNamespace())
+		require.Equal(t, "inf-a", pa.GetName())
+		require.Equal(t, "hub-agent", pa.GetPatchOptions().FieldManager)
+	case <-time.After(10 * time.Second):
+		t.Fatalf("desired state not applied\n%s", logs)
+	}
+	require.Equal(t, "0", <-polls)
+	require.Equal(t, "3", <-polls)
+	deadline := time.After(10 * time.Second)
+	for done := false; !done; {
+		select {
+		case st := <-reports:
+			done = st.AppliedRevision == 3 && st.ApplyError == ""
+		case <-deadline:
+			t.Fatalf("no report of the applied revision\n%s", logs)
+		}
 	}
 
 	var sess *tunnel.Session

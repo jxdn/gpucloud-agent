@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jxdn/gpucloud-api/api"
 
+	retry "github.com/jxdn/gpucloud-agent/internal/backoff"
 	"github.com/jxdn/gpucloud-agent/internal/config"
 )
 
@@ -155,8 +155,8 @@ func (r *Reporter) Run(ctx context.Context) {
 				slog.String("cluster_id", r.clusterID), slog.Duration("retry_in", r.rejectedRetry))
 			failing, backoff, wait = true, 0, r.rejectedRetry
 		default:
-			backoff = nextBackoff(backoff, r.minBackoff, r.maxBackoff)
-			wait = jitter(backoff)
+			backoff = retry.Next(backoff, r.minBackoff, r.maxBackoff)
+			wait = retry.Jitter(backoff)
 			r.log.Warn("status report failed", slog.Any("error", err), slog.Duration("retry_in", wait))
 			failing = true
 		}
@@ -227,17 +227,4 @@ func apiErrorText(data []byte) string {
 		s = s[:200] + "..."
 	}
 	return s
-}
-
-// nextBackoff doubles the previous backoff within [lo, hi].
-func nextBackoff(prev, lo, hi time.Duration) time.Duration {
-	if prev < lo {
-		return lo
-	}
-	return min(prev*2, hi)
-}
-
-// jitter spreads d by ±20 %, so agents restarted together don't retry in step.
-func jitter(d time.Duration) time.Duration {
-	return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64()))
 }

@@ -37,8 +37,18 @@ Add cluster dialog. It only dials out to the hub: nothing on the hub side connec
   count, allocatable `nvidia.com/gpu`) and serves `/healthz` for its liveness probe. After a failed
 report it retries after 2 s, doubling to 30 s (±20 % jitter); while the hub rejects its token
 (`401`) it logs `token rejected: re-install the agent from the portal` and retries every 60 s.
-If it can't read the cluster, it skips the report rather than send zeros. The apply loop comes in
-a later task.
+If it can't read the cluster, it skips the report rather than send zeros. Each report carries
+the applied revision and the last apply error, and one is sent right after every apply.
+- It long-polls `GET /agent/v1/desired?revision=<lastApplied>` (40 s client timeout; `200` is a
+  new `DesiredState`, `204` means nothing newer) and server-side applies every object with field
+  manager `hub-agent` (force). Only `apps/v1` Deployments and `v1` Services in
+  `HUB_WORKLOADS_NAMESPACE` labelled `hub.local/managed=true` are accepted; anything else is
+  rejected, the rest still applied, and pruning skipped for that round. It then deletes
+  (background propagation) the Deployments and Services in that namespace labelled
+  `hub.local/managed=true` that are not in the desired state; nothing else is ever touched. The
+  revision moves only when the whole apply succeeded; otherwise the error is reported and it polls
+  again after 10 s. Failed polls back off 2 s to 30 s (±20 %); a rejected token is retried every
+  60 s.
 
 ```bash
 agent --version
