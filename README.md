@@ -44,6 +44,30 @@ lists every problem at once.
 
 TLS to the hub is always verified, with TLS 1.2 or newer. There is no option to skip verification.
 
+## mockllm
+
+`mockllm` is a tiny OpenAI-compatible server for tests and demos (spec 09 §11.5). It is the
+`mock` runtime's container: the Deployment runs `/mockllm --model-name {name} --port 8000`.
+It needs no GPU, model or network, and echoes the last user message back.
+
+```bash
+mockllm --model-name echo --port 8000   # defaults: --model-name mock, --port 8000
+mockllm --version
+```
+
+| Route | Behaviour |
+|---|---|
+| `GET /health` | `200 {"status":"ok"}` (the runtime's probe path) |
+| `GET /v1/models` | `{"object":"list","data":[{"id":"<model-name>","object":"model"}]}` |
+| `POST /v1/chat/completions` | Echoes the last `user` message (string or text parts). `"stream": true` sends one SSE `data:` chunk per word, 50 ms apart, then `data: [DONE]` |
+| `POST /v1/completions` | Echoes `prompt` (a string, or the last of a list of strings), streaming the same way |
+
+Responses always name the served model, whatever `model` the request asks for. Whitespace in
+the echo is collapsed to single spaces, and `usage` counts words as tokens. Bad JSON, missing
+messages or prompt give `400`, wrong methods `405`, unknown paths `404`, all with an
+OpenAI-shaped `{"error":{...}}` body. It listens on plain HTTP inside the pod (the agent's
+tunnel carries it); SIGTERM stops it gracefully, letting in-flight streams finish.
+
 ## Development
 
 ```bash

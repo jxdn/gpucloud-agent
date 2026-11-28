@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- T10: mockllm. `cmd/mockllm` serves `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`
+  and `POST /v1/completions`, echoing the last user message or prompt; `"stream": true` sends one
+  SSE chunk per word (50 ms apart, each flushed) and `data: [DONE]`. Flags `--model-name` (`mock`),
+  `--port` (8000), `--version`. OpenAI-shaped errors (400/404/405/413), no `WriteTimeout`,
+  graceful shutdown on SIGTERM. Stdlib only.
 - T06: agent skeleton. `cmd/agent` with signal handling and `--version`; `internal/config` reads
   the spec 09 §9.8 environment, refuses a non-https `HUB_URL` unless
   `AGENT_ALLOW_INSECURE_HTTP=true` (tests only), adds `HUB_CA_PEM` to the system pool, requires
