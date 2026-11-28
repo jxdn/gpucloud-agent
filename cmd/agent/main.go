@@ -1,25 +1,158 @@
 // Command agent is the in-cluster agent of NUS-IT GPU Cloud.
 //
-// T01 skeleton: only --version works. Real behaviour arrives in later tasks (spec 09 §12).
+// It dials out to the hub only (spec 09 §9): it never listens for the hub.
+// Configuration is environment variables only (see internal/config). T06:
+// it reports cluster facts to the hub and serves a local /healthz; the
+// tunnel, apply loop and proxies arrive in later tasks (spec 09 §12).
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/jxdn/gpucloud-api/version"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	"github.com/jxdn/gpucloud-agent/internal/config"
+	"github.com/jxdn/gpucloud-agent/internal/status"
 )
 
 func main() {
-	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	if *showVersion {
-		fmt.Println("agent", version.String())
+	err := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, deps{
+		terminal: isTerminal(os.Stderr),
+		newKube:  inClusterClient,
+	})
+	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent:", err)
+		os.Exit(1)
+	}
+}
 
-	fmt.Fprintln(os.Stderr, "agent: not implemented yet (T01 skeleton). Try --version.")
-	os.Exit(1)
+// deps are what run needs from the outside world; tests replace them.
+type deps struct {
+	terminal  bool                                 // stderr is a terminal: text logs instead of JSON
+	newKube   func() (kubernetes.Interface, error) // the cluster's API client
+	listening func(healthAddr string)              // if set, called once /healthz is served
+}
+
+// run starts the agent and blocks until ctx is cancelled.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	showVersion := fs.Bool("version", false, "print version and exit")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(stderr, "Usage: agent [--version]\n\nNUS-IT GPU Cloud agent. Configure it with HUB_* environment variables.")
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if *showVersion {
+		_, err := fmt.Fprintln(stdout, "agent", version.String())
+		return err
+	}
+
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return err
+	}
+	log := newLogger(cfg.LogLevel, stderr, d.terminal)
+
+	kube, err := d.newKube()
+	if err != nil {
+		return err
+	}
+
+	reporter, err := status.NewReporter(status.ReporterOptions{
+		HubURL:            cfg.HubURL,
+		ClusterID:         cfg.ClusterID,
+		Token:             cfg.Token.Reveal(),
+		AgentVersion:      version.Version,
+		Transport:         cfg.HubTransport(),
+		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
+		Log:               log,
+	}, status.NewCollector(kube, version.Version))
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", cfg.HealthAddr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.HealthAddr, err)
+	}
+
+	log.Info("agent starting",
+		slog.String("version", version.String()),
+		slog.String("hub_url", cfg.HubURL),
+		slog.String("cluster_id", cfg.ClusterID),
+		slog.Bool("hub_ca", len(cfg.CAPEM) > 0),
+		slog.String("workloads_namespace", cfg.WorkloadsNamespace),
+		slog.String("health_addr", ln.Addr().String()),
+	)
+	if cfg.AllowInsecureHTTP {
+		log.Warn("AGENT_ALLOW_INSECURE_HTTP is on: a plain http:// HUB_URL is allowed. Use this in tests only")
+	}
+	if d.listening != nil {
+		d.listening(ln.Addr().String())
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		reporter.Run(ctx)
+	}()
+	err = serveHealth(ctx, ln, log)
+	cancel() // stop the reporter too if the health listener failed
+	<-reported
+	if err != nil {
+		return err
+	}
+	log.Info("agent stopped")
+	return nil
+}
+
+// inClusterClient builds a Kubernetes client from the pod's service account.
+func inClusterClient() (kubernetes.Interface, error) {
+	rc, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes config (the agent runs inside a pod): %w", err)
+	}
+	rc.UserAgent = "gpucloud-agent/" + version.Version
+	cs, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes client: %w", err)
+	}
+	return cs, nil
+}
+
+func newLogger(level slog.Level, w io.Writer, terminal bool) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: level}
+	if terminal {
+		return slog.New(slog.NewTextHandler(w, opts))
+	}
+	return slog.New(slog.NewJSONHandler(w, opts))
+}
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
