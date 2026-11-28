@@ -138,11 +138,14 @@ func TestRunWithRuntimeArgs(t *testing.T) {
 	require.Len(t, events, 3)
 	require.Equal(t, "[DONE]", events[2])
 
+	// The client may hold a spare connection it dialed but never used.
+	// Shutdown treats such a connection as active for 5 s, so close it.
+	http.DefaultClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(shutdownTimeout + 5*time.Second):
 		t.Fatal("run did not return after cancel")
 	}
 	require.Contains(t, logs.String(), `"msg":"mockllm listening"`)
@@ -193,7 +196,7 @@ func TestGracefulShutdownFinishesStream(t *testing.T) {
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(shutdownTimeout + 5*time.Second):
 		t.Fatal("run did not return after cancel")
 	}
 }
