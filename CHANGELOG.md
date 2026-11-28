@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Version skew (spec 11 §5): the tunnel dial, status reports and desired-state polls send
+  `X-Hub-API-Version` (`tunnel.HeaderAPIVersion`, gpucloud-api v0.6.0) with the gpucloud-api
+  version the agent was built with (`version.APIVersion()`). Workspace builds don't know it
+  and omit the header. New `APIVersion` in `status.ReporterOptions` and `sync.PollerOptions`.
+
 - T23: container images. `Dockerfile.agent` and `Dockerfile.mockllm` build static binaries
   (`/agent`, `/mockllm`) on distroless static-debian13 nonroot (uid 65532). `make images` builds
   both for linux/amd64 + linux/arm64 with buildx; `make image-load` loads native images into

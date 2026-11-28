@@ -184,7 +184,7 @@ func newTestPoller(t *testing.T, h *fakeHub, url string, tr http.RoundTripper, a
 		logs = io.Discard
 	}
 	p, err := NewPoller(PollerOptions{
-		HubURL: url, ClusterID: h.clusterID, Token: h.token, AgentVersion: "v0.1.0-test",
+		HubURL: url, ClusterID: h.clusterID, Token: h.token, AgentVersion: "v0.1.0-test", APIVersion: "v0.6.0",
 		Transport: tr, Applier: a, OnApplied: onApplied,
 		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -272,6 +272,7 @@ func TestPollerSequence(t *testing.T) {
 	hub.mu.Unlock()
 	require.GreaterOrEqual(t, gap, 20*time.Millisecond, "a failed apply waits before polling again")
 	require.Equal(t, "v0.1.0-test", r.Header.Get("X-Hub-Agent-Version"))
+	require.Equal(t, "v0.6.0", r.Header.Get("X-Hub-API-Version"))
 	require.Equal(t, "gpucloud-agent/v0.1.0-test", r.Header.Get("User-Agent"))
 
 	cancel() // while the hub holds the fifth poll

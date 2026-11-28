@@ -46,6 +46,7 @@ type ReporterOptions struct {
 	ClusterID    string
 	Token        string // the agent token; never logged
 	AgentVersion string
+	APIVersion   string // gpucloud-api version built in (version.APIVersion); "" = unknown, header omitted
 
 	// Transport carries the requests. Use config.Config.HubTransport, which
 	// trusts HUB_CA_PEM and honours HTTPS_PROXY. Required.
@@ -67,6 +68,7 @@ type Reporter struct {
 	clusterID    string
 	token        string
 	agentVersion string
+	apiVersion   string
 	log          *slog.Logger
 	trigger      chan struct{}
 
@@ -109,6 +111,7 @@ func NewReporter(opts ReporterOptions, src Source) (*Reporter, error) {
 		clusterID:     opts.ClusterID,
 		token:         opts.Token,
 		agentVersion:  opts.AgentVersion,
+		apiVersion:    opts.APIVersion,
 		log:           log,
 		trigger:       make(chan struct{}, 1),
 		interval:      interval,
@@ -189,6 +192,9 @@ func (r *Reporter) Report(ctx context.Context) error {
 	req.Header.Set("Authorization", "Bearer "+r.token)
 	req.Header.Set(tunnel.HeaderClusterID, r.clusterID)
 	req.Header.Set(tunnel.HeaderAgentVersion, r.agentVersion)
+	if r.apiVersion != "" {
+		req.Header.Set(tunnel.HeaderAPIVersion, r.apiVersion)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "gpucloud-agent/"+r.agentVersion)
 

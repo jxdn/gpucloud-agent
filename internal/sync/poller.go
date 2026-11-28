@@ -71,6 +71,7 @@ type PollerOptions struct {
 	ClusterID    string
 	Token        string // the agent token; never logged
 	AgentVersion string
+	APIVersion   string // gpucloud-api version built in (version.APIVersion); "" = unknown, header omitted
 
 	// Transport carries the requests. Use config.Config.HubTransport, which
 	// trusts HUB_CA_PEM and honours HTTPS_PROXY. Required.
@@ -95,6 +96,7 @@ type Poller struct {
 	clusterID    string
 	token        string
 	agentVersion string
+	apiVersion   string
 	applier      StateApplier
 	onApplied    func()
 	log          *slog.Logger
@@ -139,6 +141,7 @@ func NewPoller(opts PollerOptions) (*Poller, error) {
 		clusterID:       opts.ClusterID,
 		token:           opts.Token,
 		agentVersion:    opts.AgentVersion,
+		apiVersion:      opts.APIVersion,
 		applier:         opts.Applier,
 		onApplied:       onApplied,
 		log:             log,
@@ -250,6 +253,9 @@ func (p *Poller) poll(ctx context.Context) (*api.DesiredState, error) {
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set(tunnel.HeaderClusterID, p.clusterID)
 	req.Header.Set(tunnel.HeaderAgentVersion, p.agentVersion)
+	if p.apiVersion != "" {
+		req.Header.Set(tunnel.HeaderAPIVersion, p.apiVersion)
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "gpucloud-agent/"+p.agentVersion)
 

@@ -130,7 +130,7 @@ func transport(t *testing.T, caPEM []byte) http.RoundTripper {
 }
 
 func (h *fakeHub) opts(url string, tr http.RoundTripper) ReporterOptions {
-	return ReporterOptions{HubURL: url, ClusterID: h.clusterID, Token: h.token, AgentVersion: "v0.1.0-test", Transport: tr}
+	return ReporterOptions{HubURL: url, ClusterID: h.clusterID, Token: h.token, AgentVersion: "v0.1.0-test", APIVersion: "v0.6.0", Transport: tr}
 }
 
 // The T06 integration test: the reporter with a fake clientset posts real
@@ -152,7 +152,25 @@ func TestReportOverTLS(t *testing.T) {
 	}, st)
 	require.Equal(t, "application/json", h.Get("Content-Type"))
 	require.Equal(t, "v0.1.0-test", h.Get(tunnel.HeaderAgentVersion))
+	require.Equal(t, "v0.6.0", h.Get(tunnel.HeaderAPIVersion))
 	require.Equal(t, "gpucloud-agent/v0.1.0-test", h.Get("User-Agent"))
+}
+
+// TestReportUnknownAPIVersion: a workspace build doesn't know its
+// gpucloud-api version and sends no X-Hub-API-Version header (spec 11 §5).
+func TestReportUnknownAPIVersion(t *testing.T) {
+	hub := newFakeHub(t)
+	url, ca := hub.startTLS(t)
+	opts := hub.opts(url, transport(t, ca))
+	opts.APIVersion = ""
+
+	r, err := NewReporter(opts, NewCollector(fakeCluster("v1.34.2"), testNS, "v0.1.0-test"))
+	require.NoError(t, err)
+	require.NoError(t, r.Report(context.Background()))
+
+	_, h := hub.last()
+	require.NotContains(t, h, tunnel.HeaderAPIVersion)
+	require.Equal(t, "v0.1.0-test", h.Get(tunnel.HeaderAgentVersion))
 }
 
 // TestReportEndpoints: endpoint statuses and present endpoint IDs reach the

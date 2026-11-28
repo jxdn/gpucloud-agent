@@ -106,12 +106,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return fmt.Errorf("kubernetes dynamic client: %w", err)
 	}
 
+	apiVersion := version.APIVersion() // "" for workspace builds: the hub then skips the skew check
 	var reporter *status.Reporter
 	poller, err := agentsync.NewPoller(agentsync.PollerOptions{
 		HubURL:            cfg.HubURL,
 		ClusterID:         cfg.ClusterID,
 		Token:             cfg.Token.Reveal(),
 		AgentVersion:      version.Version,
+		APIVersion:        apiVersion,
 		Transport:         cfg.HubTransport(),
 		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
 		Applier:           agentsync.NewApplier(dyn, cfg.WorkloadsNamespace, log),
@@ -126,6 +128,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		ClusterID:         cfg.ClusterID,
 		Token:             cfg.Token.Reveal(),
 		AgentVersion:      version.Version,
+		APIVersion:        apiVersion,
 		Transport:         cfg.HubTransport(),
 		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
 		Log:               log,
@@ -167,7 +170,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}()
 	tunnelErr := make(chan error, 1)
 	go func() {
-		err := runTunnel(ctx, cfg, h, log)
+		err := runTunnel(ctx, cfg, apiVersion, h, log)
 		if err != nil {
 			cancel() // an unusable tunnel config stops the agent
 		}
@@ -190,11 +193,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 // runTunnel keeps the tunnel to the hub open until ctx ends, reconnecting
 // with backoff (spec 09 §9.1). It trusts the same CAs as the status reporter
 // and honours HTTPS_PROXY for the WebSocket handshake.
-func runTunnel(ctx context.Context, cfg config.Config, h http.Handler, log *slog.Logger) error {
+func runTunnel(ctx context.Context, cfg config.Config, apiVersion string, h http.Handler, log *slog.Logger) error {
 	hdr := http.Header{}
 	hdr.Set("Authorization", "Bearer "+cfg.Token.Reveal())
 	hdr.Set(tunnel.HeaderClusterID, cfg.ClusterID)
 	hdr.Set(tunnel.HeaderAgentVersion, version.Version)
+	if apiVersion != "" {
+		hdr.Set(tunnel.HeaderAPIVersion, apiVersion)
+	}
 	return tunnel.Dial(ctx, cfg.HubURL, hdr, h, tunnel.DialOptions{
 		RootCAs:       cfg.TLSConfig().RootCAs,
 		Proxy:         http.ProxyFromEnvironment,
