@@ -119,12 +119,27 @@ messages or prompt give `400`, wrong methods `405`, unknown paths `404`, all wit
 OpenAI-shaped `{"error":{...}}` body. It listens on plain HTTP inside the pod (the agent's
 tunnel carries it); SIGTERM stops it gracefully, letting in-flight streams finish.
 
+## Container images
+
+`make images` builds `gpucloud-agent:dev` (`Dockerfile.agent`) and `gpucloud-mockllm:dev`
+(`Dockerfile.mockllm`) for linux/amd64 and linux/arm64 with docker buildx; `make image-agent` and
+`make image-mockllm` build one. `make image-load` (or `image-load-agent`, `image-load-mockllm`)
+builds for this machine only and loads into the local Docker daemon, ready for `kind load`. Set
+`IMAGE_TAG`, `AGENT_IMAGE` or `MOCKLLM_IMAGE` to change the tags. The release images are
+`ghcr.io/jxdn/gpucloud-agent` and `ghcr.io/jxdn/gpucloud-mockllm`.
+
+Both are static binaries (`/agent`, `/mockllm`) on distroless static (Debian 13), running as
+uid 65532 (nonroot). The entrypoint is the binary, so Kubernetes `args` pass straight to it.
+Base images are pinned in gpucloud-platform ADR 0002.
+
 ## Development
 
 ```bash
 make lint    # golangci-lint
 make test    # go test -race ./...
 make build   # binaries into ./bin
+make images  # gpucloud-agent and gpucloud-mockllm images for linux/amd64 + linux/arm64 (buildx)
+make image-load  # both images for this machine, loaded into the local Docker daemon
 ```
 
 For work across repos, clone [gpucloud-platform](https://github.com/jxdn/gpucloud-platform) and run

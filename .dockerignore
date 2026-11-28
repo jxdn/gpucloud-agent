@@ -1,0 +1,15 @@
+# Allowlist: the image build needs only the module files and the Go sources.
+# Everything else (.git, bin/, .dev/, coverage, keys, kubeconfigs) stays out.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+**/*_test.go
+**/testdata/
+**/*.pem
+**/*.key
+**/.env
+**/.env.*
+**/kubeconfig*
+**/*.kubeconfig

@@ -21,3 +21,15 @@ jobs:
           version: v2.15.0
       - run: go test -race ./...
       - run: make build
+
+  # Multi-arch image build (T23): build only, nothing is pushed. Pushing to
+  # GHCR on tags (doc 11 §6) comes with the release workflow.
+  images:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-qemu-action@v4.4.0
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+      - run: make images

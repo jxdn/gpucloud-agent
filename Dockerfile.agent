@@ -1,0 +1,44 @@
+# agent image (spec 09 T23, doc 11 §3): a static Go binary at /agent on
+# distroless static, running as the distroless nonroot user (65532).
+#
+# Every base image is pinned by tag and multi-arch index digest
+# (gpucloud-platform ADR 0002). Build with `make image-agent` (both
+# architectures) or `make image-load-agent` (this machine's architecture,
+# loaded into the local Docker daemon).
+
+# The Go build runs on the build machine's architecture and cross-compiles.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=none
+# Build from the published gpucloud-api version in go.mod, never a local
+# workspace, and with exactly the image's Go (the go.mod toolchain).
+ENV GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+RUN --mount=type=cache,target=/go/pkg/mod \
+	--mount=type=cache,target=/root/.cache/go-build \
+	GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+	-ldflags "-s -w -X github.com/jxdn/gpucloud-api/version.Version=${VERSION} -X github.com/jxdn/gpucloud-api/version.Commit=${COMMIT}" \
+	-o /out/agent ./cmd/agent
+
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+ARG VERSION=dev
+ARG COMMIT=none
+COPY --from=build /out/agent /agent
+LABEL org.opencontainers.image.title="gpucloud-agent" \
+	org.opencontainers.image.description="NUS-IT GPU Cloud in-cluster agent" \
+	org.opencontainers.image.source="https://github.com/jxdn/gpucloud-agent" \
+	org.opencontainers.image.licenses="Apache-2.0" \
+	org.opencontainers.image.version="${VERSION}" \
+	org.opencontainers.image.revision="${COMMIT}"
+# Numeric, so Kubernetes can check runAsNonRoot.
+USER 65532:65532
+# The install manifest runs it with runAsNonRoot and a read-only root
+# filesystem; the agent serves its health endpoint on :8081.
+EXPOSE 8081
+ENTRYPOINT ["/agent"]

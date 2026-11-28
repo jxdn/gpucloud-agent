@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- T23: container images. `Dockerfile.agent` and `Dockerfile.mockllm` build static binaries
+  (`/agent`, `/mockllm`) on distroless static-debian13 nonroot (uid 65532). `make images` builds
+  both for linux/amd64 + linux/arm64 with buildx; `make image-load` loads native images into
+  Docker. `.dockerignore` allowlists the Go sources. CI builds both images (no push).
+
 - The status reporter uses `tunnel.HeaderClusterID` and `tunnel.HeaderAgentVersion` from
   gpucloud-api instead of its own copies (`status.HeaderClusterID` and
   `status.HeaderAgentVersion` are gone); the poller and the tunnel dialer already did.
