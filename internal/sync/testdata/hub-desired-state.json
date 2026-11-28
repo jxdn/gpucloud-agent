@@ -1,0 +1,444 @@
+{
+  "revision": 7,
+  "namespace": "hub-workloads",
+  "objects": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "inf-big",
+        "namespace": "hub-workloads",
+        "labels": {
+          "app.kubernetes.io/managed-by": "hub",
+          "app.kubernetes.io/name": "inference",
+          "hub.local/endpoint-id": "ep-cccccccccc",
+          "hub.local/endpoint-name": "big",
+          "hub.local/managed": "true"
+        },
+        "annotations": {
+          "hub.local/spec-hash": "5598368ec1f44146c49228cacbb7aeaa23c365d558596b93d8116b93b95e3c3a"
+        }
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "hub.local/endpoint-id": "ep-cccccccccc"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "hub",
+              "app.kubernetes.io/name": "inference",
+              "hub.local/endpoint-id": "ep-cccccccccc",
+              "hub.local/endpoint-name": "big",
+              "hub.local/managed": "true"
+            }
+          },
+          "spec": {
+            "terminationGracePeriodSeconds": 30,
+            "containers": [
+              {
+                "name": "server",
+                "image": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+                "args": [
+                  "Qwen/Qwen2.5-1.5B-Instruct",
+                  "--served-model-name",
+                  "big",
+                  "--host",
+                  "0.0.0.0",
+                  "--port",
+                  "8000"
+                ],
+                "ports": [
+                  {
+                    "name": "http",
+                    "containerPort": 8000,
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "4",
+                    "memory": "16Gi",
+                    "nvidia.com/gpu": "2"
+                  },
+                  "limits": {
+                    "nvidia.com/gpu": "2"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "dshm",
+                    "mountPath": "/dev/shm"
+                  },
+                  {
+                    "name": "hf-cache",
+                    "mountPath": "/root/.cache/huggingface"
+                  }
+                ],
+                "startupProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 180
+                },
+                "readinessProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 3
+                },
+                "livenessProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 20,
+                  "failureThreshold": 6
+                }
+              }
+            ],
+            "tolerations": [
+              {
+                "key": "nvidia.com/gpu",
+                "operator": "Exists",
+                "effect": "NoSchedule"
+              }
+            ],
+            "volumes": [
+              {
+                "name": "dshm",
+                "emptyDir": {
+                  "medium": "Memory",
+                  "sizeLimit": "8Gi"
+                }
+              },
+              {
+                "name": "hf-cache",
+                "emptyDir": {}
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "inf-llama",
+        "namespace": "hub-workloads",
+        "labels": {
+          "app.kubernetes.io/managed-by": "hub",
+          "app.kubernetes.io/name": "inference",
+          "hub.local/endpoint-id": "ep-bbbbbbbbbb",
+          "hub.local/endpoint-name": "llama",
+          "hub.local/managed": "true"
+        },
+        "annotations": {
+          "hub.local/spec-hash": "07917e75cc1826b113cd2ba809eb1ea3f0f4c5887746967093765178b9164521"
+        }
+      },
+      "spec": {
+        "replicas": 2,
+        "selector": {
+          "matchLabels": {
+            "hub.local/endpoint-id": "ep-bbbbbbbbbb"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "hub",
+              "app.kubernetes.io/name": "inference",
+              "hub.local/endpoint-id": "ep-bbbbbbbbbb",
+              "hub.local/endpoint-name": "llama",
+              "hub.local/managed": "true"
+            }
+          },
+          "spec": {
+            "terminationGracePeriodSeconds": 30,
+            "containers": [
+              {
+                "name": "server",
+                "image": "ghcr.io/ggml-org/llama.cpp:server-v1.0.0-b12359-b1b770d@sha256:e3032ea0712da96dec820c770626385de4322dd06619fb5829256a504bbc9375",
+                "args": [
+                  "--hf-repo",
+                  "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+                  "--hf-file",
+                  "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                  "--alias",
+                  "llama",
+                  "--host",
+                  "0.0.0.0",
+                  "--port",
+                  "8080",
+                  "--ctx-size",
+                  "4096",
+                  "--threads",
+                  "2"
+                ],
+                "env": [
+                  {
+                    "name": "A_B",
+                    "value": "y=z"
+                  },
+                  {
+                    "name": "HF_TOKEN",
+                    "value": "x"
+                  },
+                  {
+                    "name": "LLAMA_CACHE",
+                    "value": "/models"
+                  }
+                ],
+                "ports": [
+                  {
+                    "name": "http",
+                    "containerPort": 8080,
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "1Gi",
+                    "nvidia.com/gpu": "1"
+                  },
+                  "limits": {
+                    "nvidia.com/gpu": "1"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "models",
+                    "mountPath": "/models"
+                  }
+                ],
+                "startupProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 180
+                },
+                "readinessProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 3
+                },
+                "livenessProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 20,
+                  "failureThreshold": 6
+                }
+              }
+            ],
+            "tolerations": [
+              {
+                "key": "nvidia.com/gpu",
+                "operator": "Exists",
+                "effect": "NoSchedule"
+              }
+            ],
+            "volumes": [
+              {
+                "name": "models",
+                "emptyDir": {}
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "inf-mock-one",
+        "namespace": "hub-workloads",
+        "labels": {
+          "app.kubernetes.io/managed-by": "hub",
+          "app.kubernetes.io/name": "inference",
+          "hub.local/endpoint-id": "ep-aaaaaaaaaa",
+          "hub.local/endpoint-name": "mock-one",
+          "hub.local/managed": "true"
+        },
+        "annotations": {
+          "hub.local/spec-hash": "9414979bfb21801e9ea81ebaa55e8d2f6aaef225705ec2baf6a7977eeb0fdcdc"
+        }
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "hub.local/endpoint-id": "ep-aaaaaaaaaa"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "hub",
+              "app.kubernetes.io/name": "inference",
+              "hub.local/endpoint-id": "ep-aaaaaaaaaa",
+              "hub.local/endpoint-name": "mock-one",
+              "hub.local/managed": "true"
+            }
+          },
+          "spec": {
+            "terminationGracePeriodSeconds": 30,
+            "containers": [
+              {
+                "name": "server",
+                "image": "hub-mockllm:v0.0.0-test",
+                "args": [
+                  "--model-name",
+                  "mock-one",
+                  "--port",
+                  "8000"
+                ],
+                "ports": [
+                  {
+                    "name": "http",
+                    "containerPort": 8000,
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "startupProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 180
+                },
+                "readinessProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 3
+                },
+                "livenessProbe": {
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "http"
+                  },
+                  "periodSeconds": 20,
+                  "failureThreshold": 6
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "inf-big",
+        "namespace": "hub-workloads",
+        "labels": {
+          "app.kubernetes.io/managed-by": "hub",
+          "app.kubernetes.io/name": "inference",
+          "hub.local/endpoint-id": "ep-cccccccccc",
+          "hub.local/endpoint-name": "big",
+          "hub.local/managed": "true"
+        }
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "selector": {
+          "hub.local/endpoint-id": "ep-cccccccccc"
+        },
+        "ports": [
+          {
+            "name": "http",
+            "port": 8000,
+            "targetPort": "http",
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "inf-llama",
+        "namespace": "hub-workloads",
+        "labels": {
+          "app.kubernetes.io/managed-by": "hub",
+          "app.kubernetes.io/name": "inference",
+          "hub.local/endpoint-id": "ep-bbbbbbbbbb",
+          "hub.local/endpoint-name": "llama",
+          "hub.local/managed": "true"
+        }
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "selector": {
+          "hub.local/endpoint-id": "ep-bbbbbbbbbb"
+        },
+        "ports": [
+          {
+            "name": "http",
+            "port": 8000,
+            "targetPort": "http",
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "inf-mock-one",
+        "namespace": "hub-workloads",
+        "labels": {
+          "app.kubernetes.io/managed-by": "hub",
+          "app.kubernetes.io/name": "inference",
+          "hub.local/endpoint-id": "ep-aaaaaaaaaa",
+          "hub.local/endpoint-name": "mock-one",
+          "hub.local/managed": "true"
+        }
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "selector": {
+          "hub.local/endpoint-id": "ep-aaaaaaaaaa"
+        },
+        "ports": [
+          {
+            "name": "http",
+            "port": 8000,
+            "targetPort": "http",
+            "protocol": "TCP"
+          }
+        ]
+      }
+    }
+  ]
+}
