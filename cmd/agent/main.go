@@ -2,9 +2,9 @@
 //
 // It dials out to the hub only (spec 09 §9): it never listens for the hub.
 // Configuration is environment variables only (see internal/config). It
-// keeps a tunnel open to the hub (serving /healthz and /svc/ inside it),
-// reports cluster facts, and serves a local /healthz. The kube proxy and the
-// apply loop arrive in later tasks (spec 09 §12).
+// keeps a tunnel open to the hub (serving /healthz, /svc/ and the
+// impersonating /k8s/ proxy inside it), reports cluster facts, and serves a
+// local /healthz. The apply loop arrives in a later task (spec 09 §12).
 package main
 
 import (
@@ -49,9 +49,11 @@ func main() {
 
 // deps are what run needs from the outside world; tests replace them.
 type deps struct {
-	terminal  bool                                 // stderr is a terminal: text logs instead of JSON
-	newKube   func() (kubernetes.Interface, error) // the cluster's API client
-	listening func(healthAddr string)              // if set, called once /healthz is served
+	terminal bool // stderr is a terminal: text logs instead of JSON
+	// newKube returns the apiserver config (with the ServiceAccount
+	// credentials, for the kube proxy) and a client built from it.
+	newKube   func() (*rest.Config, kubernetes.Interface, error)
+	listening func(healthAddr string) // if set, called once /healthz is served
 }
 
 // run starts the agent and blocks until ctx is cancelled.
@@ -80,7 +82,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	log := newLogger(cfg.LogLevel, stderr, d.terminal)
 
-	kube, err := d.newKube()
+	kubeCfg, kube, err := d.newKube()
+	if err != nil {
+		return err
+	}
+	h, err := handler.New(handler.Options{Namespace: cfg.WorkloadsNamespace, Kube: kubeCfg, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -126,7 +132,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}()
 	tunnelErr := make(chan error, 1)
 	go func() {
-		err := runTunnel(ctx, cfg, log)
+		err := runTunnel(ctx, cfg, h, log)
 		if err != nil {
 			cancel() // an unusable tunnel config stops the agent
 		}
@@ -148,12 +154,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 // runTunnel keeps the tunnel to the hub open until ctx ends, reconnecting
 // with backoff (spec 09 §9.1). It trusts the same CAs as the status reporter
 // and honours HTTPS_PROXY for the WebSocket handshake.
-func runTunnel(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+func runTunnel(ctx context.Context, cfg config.Config, h http.Handler, log *slog.Logger) error {
 	hdr := http.Header{}
 	hdr.Set("Authorization", "Bearer "+cfg.Token.Reveal())
 	hdr.Set(tunnel.HeaderClusterID, cfg.ClusterID)
 	hdr.Set(tunnel.HeaderAgentVersion, version.Version)
-	h := handler.New(handler.Options{Namespace: cfg.WorkloadsNamespace, Logger: log})
 	return tunnel.Dial(ctx, cfg.HubURL, hdr, h, tunnel.DialOptions{
 		RootCAs:       cfg.TLSConfig().RootCAs,
 		Proxy:         http.ProxyFromEnvironment,
@@ -162,18 +167,19 @@ func runTunnel(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	})
 }
 
-// inClusterClient builds a Kubernetes client from the pod's service account.
-func inClusterClient() (kubernetes.Interface, error) {
+// inClusterClient reads the pod's ServiceAccount config (apiserver URL,
+// cluster CA, rotating token) and builds a Kubernetes client from it.
+func inClusterClient() (*rest.Config, kubernetes.Interface, error) {
 	rc, err := rest.InClusterConfig()
 	if err != nil {
-		return nil, fmt.Errorf("kubernetes config (the agent runs inside a pod): %w", err)
+		return nil, nil, fmt.Errorf("kubernetes config (the agent runs inside a pod): %w", err)
 	}
 	rc.UserAgent = "gpucloud-agent/" + version.Version
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
-		return nil, fmt.Errorf("kubernetes client: %w", err)
+		return nil, nil, fmt.Errorf("kubernetes client: %w", err)
 	}
-	return cs, nil
+	return rc, cs, nil
 }
 
 func newLogger(level slog.Level, w io.Writer, terminal bool) *slog.Logger {

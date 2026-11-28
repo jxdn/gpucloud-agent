@@ -28,6 +28,7 @@ import (
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
 
 type syncBuffer struct {
@@ -47,7 +48,16 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-func noKube() (kubernetes.Interface, error) { return nil, errors.New("no kube in this test") }
+func noKube() (*rest.Config, kubernetes.Interface, error) {
+	return nil, nil, errors.New("no kube in this test")
+}
+
+// fakeKube is a fake clientset and an apiserver config nothing listens on.
+func fakeKube(cs kubernetes.Interface) func() (*rest.Config, kubernetes.Interface, error) {
+	return func() (*rest.Config, kubernetes.Interface, error) {
+		return &rest.Config{Host: "https://127.0.0.1:1", BearerToken: "unused"}, cs, nil
+	}
+}
 
 func TestVersion(t *testing.T) {
 	var out bytes.Buffer
@@ -85,8 +95,20 @@ func TestKubeClientError(t *testing.T) {
 func TestInClusterClientOutsideAPod(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "")
-	_, err := inClusterClient()
+	_, _, err := inClusterClient()
 	require.ErrorContains(t, err, "inside a pod")
+}
+
+// The kube proxy needs a verifiable https apiserver; anything else stops
+// the agent before it connects.
+func TestRunRefusesBadKubeConfig(t *testing.T) {
+	env := map[string]string{"HUB_URL": "https://hub.example.test", "HUB_CLUSTER_ID": ids.NewClusterID(), "HUB_TOKEN": ids.NewToken()}
+	err := run(context.Background(), nil, func(k string) string { return env[k] }, io.Discard, io.Discard, deps{
+		newKube: func() (*rest.Config, kubernetes.Interface, error) {
+			return &rest.Config{Host: "http://10.96.0.1"}, fake.NewClientset(), nil
+		},
+	})
+	require.ErrorContains(t, err, "https://")
 }
 
 // TestRunReportsAndServesHealth starts the whole agent against a TLS fake
@@ -147,7 +169,7 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, nil, func(k string) string { return env[k] }, io.Discard, logs, deps{
-			newKube:   func() (kubernetes.Interface, error) { return cs, nil },
+			newKube:   fakeKube(cs),
 			listening: func(addr string) { addrc <- addr },
 		})
 	}()
@@ -183,6 +205,10 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode, "the hub reaches the agent through the tunnel")
 	require.Equal(t, "ok\n", string(body))
+	resp, err = (&http.Client{Transport: sess.Transport()}).Get("http://agent/k8s/api/v1/pods")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, "the kube proxy is wired and wants an identity")
 
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err = client.Get("http://" + addr + "/healthz")
@@ -220,7 +246,7 @@ func TestHealthListenFails(t *testing.T) {
 		"AGENT_HEALTH_ADDR": "256.0.0.1:1",
 	}
 	err := run(context.Background(), nil, func(k string) string { return env[k] }, io.Discard, io.Discard, deps{
-		newKube: func() (kubernetes.Interface, error) { return fake.NewClientset(), nil },
+		newKube: fakeKube(fake.NewClientset()),
 	})
 	require.ErrorContains(t, err, "listen on")
 }

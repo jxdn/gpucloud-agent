@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jxdn/gpucloud-api/api"
 	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
 )
 
 const ns = "hub-workloads"
@@ -99,20 +100,33 @@ func (tg *targets) fn(namespace, service string, port int) string {
 	return tg.addr
 }
 
-func newAgentHandler(b *backend) (http.Handler, *targets) {
+func newAgentHandler(t *testing.T, b *backend) (http.Handler, *targets) {
+	t.Helper()
 	tg := &targets{addr: b.srv.Listener.Addr().String()}
-	return New(Options{Namespace: ns, ServiceTarget: tg.fn}), tg
+	return mustNew(t, Options{Namespace: ns, ServiceTarget: tg.fn}), tg
+}
+
+// mustNew builds the handler; without opts.Kube, /k8s/ points at an
+// apiserver address where nothing listens.
+func mustNew(t *testing.T, opts Options) http.Handler {
+	t.Helper()
+	if opts.Kube == nil {
+		opts.Kube = &rest.Config{Host: "https://127.0.0.1:1", BearerToken: "unused"}
+	}
+	h, err := New(opts)
+	require.NoError(t, err)
+	return h
 }
 
 func TestHealthz(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(Options{Namespace: ns}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	mustNew(t, Options{Namespace: ns}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "ok\n", rec.Body.String())
 
 	rec = httptest.NewRecorder()
-	New(Options{Namespace: ns}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/k8s/api/v1/pods", nil))
-	require.Equal(t, http.StatusNotFound, rec.Code, "the kube proxy comes in T08")
+	mustNew(t, Options{Namespace: ns}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/other", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 func TestClusterDNSTarget(t *testing.T) {
@@ -120,7 +134,7 @@ func TestClusterDNSTarget(t *testing.T) {
 }
 
 func TestSvcRefusals(t *testing.T) {
-	h, tg := newAgentHandler(newBackend(t))
+	h, tg := newAgentHandler(t, newBackend(t))
 	tests := []struct {
 		path   string
 		status int
@@ -167,7 +181,7 @@ func mustUnescape(p string) string {
 // hub's identity headers don't.
 func TestSvcProxyKeepsPathAndQuery(t *testing.T) {
 	b := newBackend(t)
-	h, tg := newAgentHandler(b)
+	h, tg := newAgentHandler(t, b)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
@@ -203,7 +217,7 @@ func TestSvcProxyUnreachable(t *testing.T) {
 	require.NoError(t, err)
 	addr := ln.Addr().String()
 	require.NoError(t, ln.Close()) // nothing listens there now
-	h := New(Options{Namespace: ns, ServiceTarget: func(string, string, int) string { return addr }})
+	h := mustNew(t, Options{Namespace: ns, ServiceTarget: func(string, string, int) string { return addr }})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/svc/hub-workloads/inf-a/8000/v1/models", nil))
 	require.Equal(t, http.StatusBadGateway, rec.Code)
@@ -232,7 +246,7 @@ func readSSE(t *testing.T, resp *http.Response, lastWrite <-chan time.Time) {
 
 func TestSvcProxyStreamsSSE(t *testing.T) {
 	b := newBackend(t)
-	h, _ := newAgentHandler(b)
+	h, _ := newAgentHandler(t, b)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	resp, err := http.Get(srv.URL + "/svc/hub-workloads/inf-a/8000/sse")
@@ -256,7 +270,7 @@ func echoOverWebSocket(t *testing.T, client *http.Client, url string) {
 
 func TestSvcProxyUpgrade(t *testing.T) {
 	b := newBackend(t)
-	h, _ := newAgentHandler(b)
+	h, _ := newAgentHandler(t, b)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	echoOverWebSocket(t, http.DefaultClient, "ws"+strings.TrimPrefix(srv.URL, "http")+"/svc/hub-workloads/inf-a/"+strconv.Itoa(8000)+"/ws")

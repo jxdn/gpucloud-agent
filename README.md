@@ -22,7 +22,17 @@ Add cluster dialog. It only dials out to the hub: nothing on the hub side connec
   `http://{service}.{namespace}.svc:{port}/{path}` with the query kept, streaming (SSE) and
   upgrades (WebSockets) included. Only `HUB_WORKLOADS_NAMESPACE` is reachable (`403` otherwise);
   the service must be a DNS label and the port 1-65535 (`400`); an unreachable service is `502`.
-  In-cluster requests never use `HTTPS_PROXY`. The kube proxy (`/k8s/`) comes in T08.
+  In-cluster requests never use `HTTPS_PROXY`.
+- Inside the tunnel the hub also calls `/k8s/{apiserver path}`, the kube proxy (doc 10 §9.2).
+  The hub sends the caller as `X-Hub-Identity-User` (`hub:<providerId>:<username>`) and
+  `X-Hub-Identity-Group` (`hub:admins`, `hub:operators` or `hub:viewers`); a missing, repeated or
+  invalid value is `403` and nothing reaches the apiserver. The agent removes any client
+  `Authorization`, `Impersonate-*` and `X-Hub-Identity-*` headers, sets `Impersonate-User` and
+  `Impersonate-Group`, and forwards to the apiserver from its in-cluster config with its
+  ServiceAccount token and the cluster CA (never `HTTPS_PROXY`), the way `kubectl proxy` does.
+  Watches and `logs -f` stream; `exec`, `attach` and `port-forward` upgrades pass through. The
+  install manifest binds the three groups to `cluster-admin`, `edit` and `view`, so the cluster's
+  RBAC decides. An unreachable apiserver is `502`.
 - It reports cluster facts to `POST /agent/v1/status` every 15 s (Kubernetes version, node
   count, allocatable `nvidia.com/gpu`) and serves `/healthz` for its liveness probe. After a failed
 report it retries after 2 s, doubling to 30 s (±20 % jitter); while the hub rejects its token
@@ -49,9 +59,31 @@ lists every problem at once.
 | `HUB_WORKLOADS_NAMESPACE` | `hub-workloads` | Namespace of the hub's workloads |
 | `AGENT_HEALTH_ADDR` | `:8081` | Local listener for `GET /healthz` |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON, or text on a terminal |
-| `HTTPS_PROXY` / `NO_PROXY` | none | Honoured for connections to the hub (status reports and the tunnel's WebSocket handshake) |
+| `HTTPS_PROXY` / `NO_PROXY` | none | Honoured for connections to the hub (status reports and the tunnel's WebSocket handshake). Never used for the apiserver or in-cluster services |
 
 TLS to the hub is always verified, with TLS 1.2 or newer. There is no option to skip verification.
+
+### Manual kube proxy check (kind, T22)
+
+The Go tests use a fake apiserver. Against a real cluster (kind, with the hub on HTTPS and the
+agent installed and `Connected`), check the four kubectl paths through hub, tunnel and agent:
+
+```bash
+hubctl login --hub https://<hub> --ca-file <ca.pem>   # as an admin, then again as a viewer
+hubctl kubeconfig edge-1 > edge-1.kubeconfig  # contains your token: keep it private, delete it after
+export KUBECONFIG=$PWD/edge-1.kubeconfig
+
+kubectl auth whoami                       # hub:local:<you>, groups hub:admins + system:authenticated
+kubectl get pods -A                       # plain request
+kubectl -n hub-system logs -f deploy/hub-agent   # streams line by line (watch/logs -f not buffered)
+kubectl -n <ns> exec -it <pod with a shell> -- sh    # upgrade, interactive
+kubectl -n hub-workloads port-forward svc/<service> 8080:<port>   # upgrade; then curl localhost:8080
+kubectl get pods -A --watch               # events arrive as they happen
+```
+
+As a viewer, reads work and `kubectl delete`, `exec` and `port-forward` are refused by the
+cluster (`Forbidden ... User "hub:local:<viewer>"`). The hub records `k8s.request` events for
+`exec`, `port-forward` and other mutating calls (`GET /api/v1/events?type=k8s.request`, admin).
 
 ## mockllm
 

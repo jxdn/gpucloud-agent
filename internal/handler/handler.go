@@ -1,5 +1,5 @@
 // Package handler is the agent's HTTP API, served to the hub inside the
-// tunnel (spec 09 §9.7): /healthz and /svc/. The /k8s/ proxy arrives in T08.
+// tunnel (spec 09 §9.7): /healthz, /svc/ and the impersonating /k8s/ proxy.
 package handler
 
 import (
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jxdn/gpucloud-api/api"
+	"k8s.io/client-go/rest"
 )
 
 // Error codes the agent answers with.
@@ -27,11 +28,16 @@ type Options struct {
 	// httptest backend.
 	ServiceTarget func(namespace, service string, port int) string
 
+	// Kube is the apiserver /k8s/ forwards to, with the agent's
+	// ServiceAccount credentials: the in-cluster config in production, a
+	// fake apiserver in tests. Required.
+	Kube *rest.Config
+
 	Logger *slog.Logger // nil = discard
 }
 
 // New returns the agent's handler.
-func New(opts Options) http.Handler {
+func New(opts Options) (http.Handler, error) {
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -46,6 +52,10 @@ func New(opts Options) http.Handler {
 		log:       log,
 		transport: serviceTransport(),
 	}
+	k8s, err := newK8sProxy(opts.Kube, log)
+	if err != nil {
+		return nil, err
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -53,7 +63,8 @@ func New(opts Options) http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.Handle("/svc/", svc)
-	return mux
+	mux.Handle(k8sPrefix+"/", k8s)
+	return mux, nil
 }
 
 // serviceTransport carries /svc/ requests to in-cluster services. It never

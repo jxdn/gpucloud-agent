@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- T08 / AUTH-06: kube proxy. `/k8s/*` inside the tunnel requires exactly one valid
+  `X-Hub-Identity-User` (`^hub:[a-z0-9-]+:[^,\s]{1,256}$`) and `X-Hub-Identity-Group`
+  (`hub:admins`, `hub:operators` or `hub:viewers`), else `403`. It strips client
+  `Authorization`, `Impersonate-*`, `X-Hub-Identity-*` and `Connection`-listed headers, sets
+  `Impersonate-User`/`Impersonate-Group`, and forwards with apimachinery's
+  `UpgradeAwareHandler` (kubectl's proxy pattern: client-go transport plus an upgrade transport,
+  `FlushInterval: -1`) using the in-cluster config, the ServiceAccount token and the cluster CA,
+  never `HTTPS_PROXY`. The transport refuses any request without impersonation. `handler.New`
+  takes `Options.Kube` (`*rest.Config`) and returns an error; the agent refuses a non-https or
+  unverified apiserver config. New indirect modules from apimachinery: `k8s.io/streaming`
+  v0.37.2, `github.com/mxk/go-flowrate`.
 - T07: tunnel. `run()` keeps a `gpucloud-api/tunnel` connection to the hub with the same CA pool
   as the reporter and `HTTPS_PROXY` support, reconnecting with backoff. New `internal/handler`
   serves `GET /healthz` and `/svc/{namespace}/{service}/{port}/...` inside the tunnel

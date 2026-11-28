@@ -66,7 +66,7 @@ func throughTunnel(t *testing.T, h http.Handler) *http.Client {
 // without buffering, and a WebSocket upgrade.
 func TestHandlerThroughTunnel(t *testing.T) {
 	b := newBackend(t)
-	h, tg := newAgentHandler(b)
+	h, tg := newAgentHandler(t, b)
 	client := throughTunnel(t, h)
 
 	resp, err := client.Get("http://agent/healthz")
