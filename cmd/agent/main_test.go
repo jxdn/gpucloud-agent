@@ -18,11 +18,13 @@ import (
 
 	"github.com/jxdn/gpucloud-api/api"
 	"github.com/jxdn/gpucloud-api/ids"
+	"github.com/jxdn/gpucloud-api/tunnel"
+	"github.com/jxdn/gpucloud-api/version"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/version"
+	k8sversion "k8s.io/apimachinery/pkg/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -88,14 +90,30 @@ func TestInClusterClientOutsideAPod(t *testing.T) {
 }
 
 // TestRunReportsAndServesHealth starts the whole agent against a TLS fake
-// hub trusted only through HUB_CA_PEM, with a fake clientset.
+// hub trusted only through HUB_CA_PEM, with a fake clientset: it reports,
+// opens the tunnel and serves its local /healthz.
 func TestRunReportsAndServesHealth(t *testing.T) {
 	clusterID, token := ids.NewClusterID(), ids.NewToken()
 	reports := make(chan api.AgentStatus, 10)
+	sessions := make(chan *tunnel.Session, 10)
+	versions := make(chan string, 10)
 	hub := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/agent/v1/status" || r.Header.Get("Authorization") != "Bearer "+token ||
-			r.Header.Get("X-Hub-Cluster-ID") != clusterID {
+		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-Hub-Cluster-ID") != clusterID {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == tunnel.Path {
+			s, err := tunnel.Serve(w, r, tunnel.ServeOptions{})
+			if err != nil {
+				return
+			}
+			versions <- r.Header.Get(tunnel.HeaderAgentVersion)
+			sessions <- s
+			<-s.Done()
+			return
+		}
+		if r.URL.Path != "/agent/v1/status" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		var st api.AgentStatus
@@ -121,7 +139,7 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"}}
 	n.Status.Allocatable = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}
 	cs := fake.NewClientset(n)
-	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.34.2"}
+	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &k8sversion.Info{GitVersion: "v1.34.2"}
 
 	logs := &syncBuffer{}
 	addrc := make(chan string, 1)
@@ -152,10 +170,24 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 		t.Fatalf("no status report\n%s", logs)
 	}
 
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	resp, err := client.Get("http://" + addr + "/healthz")
+	var sess *tunnel.Session
+	select {
+	case sess = <-sessions:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no tunnel\n%s", logs)
+	}
+	require.Equal(t, version.Version, <-versions)
+	resp, err := (&http.Client{Transport: sess.Transport()}).Get("http://agent/healthz")
 	require.NoError(t, err)
 	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the hub reaches the agent through the tunnel")
+	require.Equal(t, "ok\n", string(body))
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err = client.Get("http://" + addr + "/healthz")
+	require.NoError(t, err)
+	body, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "ok\n", string(body))
@@ -171,6 +203,11 @@ func TestRunReportsAndServesHealth(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("agent did not stop")
+	}
+	select {
+	case <-sess.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopping the agent did not close the tunnel")
 	}
 	require.Contains(t, logs.String(), "agent starting")
 	require.Contains(t, logs.String(), "agent stopped")

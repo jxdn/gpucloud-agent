@@ -13,13 +13,22 @@ Start at [gpucloud-platform](https://github.com/jxdn/gpucloud-platform).
 ## Running
 
 The agent runs as a pod in each connected cluster, installed by the manifest from the portal's
-Add cluster dialog. It only dials out to the hub: nothing on the hub side connects to it. So far
-(T06) it reports cluster facts to `POST /agent/v1/status` every 15 s (Kubernetes version, node
-count, allocatable `nvidia.com/gpu`) and serves `/healthz` for its liveness probe. After a failed
+Add cluster dialog. It only dials out to the hub: nothing on the hub side connects to it.
+
+- It keeps a tunnel open to `wss://<HUB_URL host>/agent/v1/tunnel` (`gpucloud-api/tunnel`),
+  reconnecting after 1 s doubling to 30 s (±20 %), and every 60 s while the token is rejected.
+  Inside the tunnel the hub can call `GET /healthz` and
+  `/svc/{namespace}/{service}/{port}/{path}`, which proxies to
+  `http://{service}.{namespace}.svc:{port}/{path}` with the query kept, streaming (SSE) and
+  upgrades (WebSockets) included. Only `HUB_WORKLOADS_NAMESPACE` is reachable (`403` otherwise);
+  the service must be a DNS label and the port 1-65535 (`400`); an unreachable service is `502`.
+  In-cluster requests never use `HTTPS_PROXY`. The kube proxy (`/k8s/`) comes in T08.
+- It reports cluster facts to `POST /agent/v1/status` every 15 s (Kubernetes version, node
+  count, allocatable `nvidia.com/gpu`) and serves `/healthz` for its liveness probe. After a failed
 report it retries after 2 s, doubling to 30 s (±20 % jitter); while the hub rejects its token
 (`401`) it logs `token rejected: re-install the agent from the portal` and retries every 60 s.
-If it can't read the cluster, it skips the report rather than send zeros. The tunnel, apply loop
-and proxies come in later tasks.
+If it can't read the cluster, it skips the report rather than send zeros. The apply loop comes in
+a later task.
 
 ```bash
 agent --version
@@ -40,7 +49,7 @@ lists every problem at once.
 | `HUB_WORKLOADS_NAMESPACE` | `hub-workloads` | Namespace of the hub's workloads |
 | `AGENT_HEALTH_ADDR` | `:8081` | Local listener for `GET /healthz` |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON, or text on a terminal |
-| `HTTPS_PROXY` / `NO_PROXY` | none | Honoured for connections to the hub |
+| `HTTPS_PROXY` / `NO_PROXY` | none | Honoured for connections to the hub (status reports and the tunnel's WebSocket handshake) |
 
 TLS to the hub is always verified, with TLS 1.2 or newer. There is no option to skip verification.
 

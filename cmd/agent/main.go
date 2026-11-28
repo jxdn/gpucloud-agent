@@ -1,9 +1,10 @@
 // Command agent is the in-cluster agent of NUS-IT GPU Cloud.
 //
 // It dials out to the hub only (spec 09 §9): it never listens for the hub.
-// Configuration is environment variables only (see internal/config). T06:
-// it reports cluster facts to the hub and serves a local /healthz; the
-// tunnel, apply loop and proxies arrive in later tasks (spec 09 §12).
+// Configuration is environment variables only (see internal/config). It
+// keeps a tunnel open to the hub (serving /healthz and /svc/ inside it),
+// reports cluster facts, and serves a local /healthz. The kube proxy and the
+// apply loop arrive in later tasks (spec 09 §12).
 package main
 
 import (
@@ -14,15 +15,18 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/jxdn/gpucloud-api/tunnel"
 	"github.com/jxdn/gpucloud-api/version"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/jxdn/gpucloud-agent/internal/config"
+	"github.com/jxdn/gpucloud-agent/internal/handler"
 	"github.com/jxdn/gpucloud-agent/internal/status"
 )
 
@@ -120,14 +124,42 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		defer close(reported)
 		reporter.Run(ctx)
 	}()
+	tunnelErr := make(chan error, 1)
+	go func() {
+		err := runTunnel(ctx, cfg, log)
+		if err != nil {
+			cancel() // an unusable tunnel config stops the agent
+		}
+		tunnelErr <- err
+	}()
 	err = serveHealth(ctx, ln, log)
-	cancel() // stop the reporter too if the health listener failed
+	cancel() // stop the reporter and the tunnel too if the health listener failed
 	<-reported
+	if terr := <-tunnelErr; terr != nil {
+		return terr
+	}
 	if err != nil {
 		return err
 	}
 	log.Info("agent stopped")
 	return nil
+}
+
+// runTunnel keeps the tunnel to the hub open until ctx ends, reconnecting
+// with backoff (spec 09 §9.1). It trusts the same CAs as the status reporter
+// and honours HTTPS_PROXY for the WebSocket handshake.
+func runTunnel(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	hdr := http.Header{}
+	hdr.Set("Authorization", "Bearer "+cfg.Token.Reveal())
+	hdr.Set(tunnel.HeaderClusterID, cfg.ClusterID)
+	hdr.Set(tunnel.HeaderAgentVersion, version.Version)
+	h := handler.New(handler.Options{Namespace: cfg.WorkloadsNamespace, Logger: log})
+	return tunnel.Dial(ctx, cfg.HubURL, hdr, h, tunnel.DialOptions{
+		RootCAs:       cfg.TLSConfig().RootCAs,
+		Proxy:         http.ProxyFromEnvironment,
+		AllowInsecure: cfg.AllowInsecureHTTP,
+		Logger:        log,
+	})
 }
 
 // inClusterClient builds a Kubernetes client from the pod's service account.

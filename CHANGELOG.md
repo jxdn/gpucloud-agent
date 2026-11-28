@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- T07: tunnel. `run()` keeps a `gpucloud-api/tunnel` connection to the hub with the same CA pool
+  as the reporter and `HTTPS_PROXY` support, reconnecting with backoff. New `internal/handler`
+  serves `GET /healthz` and `/svc/{namespace}/{service}/{port}/...` inside the tunnel
+  (namespace, service and port checked; path and query kept; `FlushInterval: -1`; upgrades pass
+  through; `X-Hub-Identity-*` stripped; no proxy for in-cluster traffic). Needs gpucloud-api v0.3.0.
 - T10: mockllm. `cmd/mockllm` serves `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`
   and `POST /v1/completions`, echoing the last user message or prompt; `"stream": true` sends one
   SSE chunk per word (50 ms apart, each flushed) and `data: [DONE]`. Flags `--model-name` (`mock`),
