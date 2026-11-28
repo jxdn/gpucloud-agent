@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- T15: endpoint status. New pure `status.Compute` implements every row of spec 09 §9.6 in order
+  (no Deployment → `Deploying`/`creating deployment`; `ImagePullBackOff`, `ErrImagePull`,
+  `InvalidImageName`, `CreateContainerConfigError` → `Failed`; `CrashLoopBackOff` with ≥ 3
+  restarts → `Failed` with the last termination reason and exit code; `Unschedulable` for more
+  than 2 min → `Failed`; `readyReplicas >= replicas > 0` → `Ready`; otherwise `Deploying` with
+  `<ready>/<replicas> ready` and the first pod's state, e.g. `pulling image`, `starting (startup
+  probe)`). Messages are one line, at most 300 characters; terminating pods are ignored. The
+  collector now takes the workloads namespace (`NewCollector(client, namespace, version)`), reads
+  the sync state first, then lists managed Deployments and pods there (label
+  `hub.local/managed=true`, paged) and reports `presentEndpointIds` (sorted, well-formed IDs only)
+  and one status per endpoint of the last applied state. A failed list fails the report rather
+  than sending an empty `presentEndpointIds`. No RBAC change: the install manifest's
+  `hub-agent-workloads` Role already allows listing Deployments and pods.
+- The kube proxy uses `api.HeaderIdentityUser`, `api.HeaderIdentityGroup` and `api.KubeGroups()`
+  (gpucloud-api v0.4.0) instead of local copies.
+
 - T14: agent sync. New `internal/sync`: `Poller` long-polls `GET /agent/v1/desired?revision=N`
   (bearer token + `X-Hub-Cluster-ID` + `X-Hub-Agent-Version`, 40 s timeout, no redirects, HTTPS
   with the agent's CA pool; `200` applies, `204` polls again, `401` retries every 60 s, errors back

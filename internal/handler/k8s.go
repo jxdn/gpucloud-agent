@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/jxdn/gpucloud-api/api"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/proxy"
 	"k8s.io/client-go/rest"
@@ -22,19 +24,17 @@ import (
 // path> with the caller's identity in two headers; the agent forwards to the
 // apiserver with its ServiceAccount token and impersonates that identity,
 // so the cluster's RBAC decides what the caller may do.
-const (
-	k8sPrefix = "/k8s"
-
-	headerIdentityUser  = "X-Hub-Identity-User"
-	headerIdentityGroup = "X-Hub-Identity-Group"
-)
+const k8sPrefix = "/k8s"
 
 // identityUserRe is a hub user: hub:<providerId>:<username> (doc 10 §9.2).
 var identityUserRe = regexp.MustCompile(`^hub:[a-z0-9-]+:[^,\s]{1,256}$`)
 
-// identityGroups are the only groups the agent impersonates. The install
-// manifest binds them to cluster-admin, edit and view (doc 10 §9.3).
-var identityGroups = map[string]bool{"hub:admins": true, "hub:operators": true, "hub:viewers": true}
+// isIdentityGroup reports whether g is one of the only groups the agent
+// impersonates (api.KubeGroups). The install manifest binds them to
+// cluster-admin, edit and view (doc 10 §9.3).
+func isIdentityGroup(g string) bool {
+	return slices.Contains(api.KubeGroups(), g)
+}
 
 // newK8sProxy builds the /k8s/ handler for the apiserver in cfg (the
 // in-cluster config in production, a fake apiserver in tests), the way
@@ -155,11 +155,11 @@ func (p *k8sProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // identity returns the impersonated user and group, if the request carries
 // exactly one valid value of each.
 func identity(h http.Header) (user, group string, ok bool) {
-	users, groups := h.Values(headerIdentityUser), h.Values(headerIdentityGroup)
+	users, groups := h.Values(api.HeaderIdentityUser), h.Values(api.HeaderIdentityGroup)
 	if len(users) != 1 || len(groups) != 1 {
 		return "", "", false
 	}
-	if !identityUserRe.MatchString(users[0]) || !identityGroups[groups[0]] {
+	if !identityUserRe.MatchString(users[0]) || !isIdentityGroup(groups[0]) {
 		return "", "", false
 	}
 	return users[0], groups[0], true

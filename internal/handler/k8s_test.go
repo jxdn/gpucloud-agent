@@ -138,7 +138,7 @@ func newK8sAgent(t *testing.T, a *apiserver) *httptest.Server {
 }
 
 func identityHeaders(user, group string) []string {
-	return []string{headerIdentityUser, user, headerIdentityGroup, group}
+	return []string{api.HeaderIdentityUser, user, api.HeaderIdentityGroup, group}
 }
 
 func get(t *testing.T, client *http.Client, u string, hdr ...string) *http.Response {
@@ -193,10 +193,10 @@ func TestK8sRejectsIdentity(t *testing.T) {
 
 	for name, hdr := range map[string][]string{
 		"no identity":      nil,
-		"user only":        {headerIdentityUser, "hub:local:alice"},
-		"group only":       {headerIdentityGroup, "hub:admins"},
-		"two users":        {headerIdentityUser, "hub:local:alice", headerIdentityUser, "hub:local:bob", headerIdentityGroup, "hub:viewers"},
-		"two groups":       {headerIdentityUser, "hub:local:alice", headerIdentityGroup, "hub:viewers", headerIdentityGroup, "hub:admins"},
+		"user only":        {api.HeaderIdentityUser, "hub:local:alice"},
+		"group only":       {api.HeaderIdentityGroup, "hub:admins"},
+		"two users":        {api.HeaderIdentityUser, "hub:local:alice", api.HeaderIdentityUser, "hub:local:bob", api.HeaderIdentityGroup, "hub:viewers"},
+		"two groups":       {api.HeaderIdentityUser, "hub:local:alice", api.HeaderIdentityGroup, "hub:viewers", api.HeaderIdentityGroup, "hub:admins"},
 		"empty user":       identityHeaders("", "hub:viewers"),
 		"no hub prefix":    identityHeaders("alice", "hub:viewers"),
 		"system user":      identityHeaders("system:admin", "hub:admins"),
@@ -334,8 +334,8 @@ func TestK8sUpgrade(t *testing.T) {
 	a := newAPIServer(t)
 	agent := newK8sAgent(t, a)
 	hdr := http.Header{}
-	hdr.Set(headerIdentityUser, "hub:local:alice")
-	hdr.Set(headerIdentityGroup, "hub:admins")
+	hdr.Set(api.HeaderIdentityUser, "hub:local:alice")
+	hdr.Set(api.HeaderIdentityGroup, "hub:admins")
 	hdr.Set("Authorization", "Bearer client-token")
 	hdr.Set("Impersonate-Group", "system:masters")
 	echoExec(t, http.DefaultClient, "ws"+strings.TrimPrefix(agent.URL, "http")+
@@ -392,7 +392,7 @@ func TestK8sVerifiesApiserverCertificate(t *testing.T) {
 	resp := get(t, http.DefaultClient, srv.URL+"/k8s/api/v1/pods", identityHeaders("hub:local:alice", "hub:viewers")...)
 	require.Equal(t, http.StatusBadGateway, resp.StatusCode)
 	_, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/k8s/api/v1/namespaces/default/pods/p/exec",
-		&websocket.DialOptions{HTTPHeader: http.Header{headerIdentityUser: {"hub:local:alice"}, headerIdentityGroup: {"hub:admins"}}})
+		&websocket.DialOptions{HTTPHeader: http.Header{api.HeaderIdentityUser: {"hub:local:alice"}, api.HeaderIdentityGroup: {"hub:admins"}}})
 	require.Error(t, err)
 	require.Zero(t, a.count())
 }
@@ -452,12 +452,12 @@ func TestNewK8sProxyRefusesBadConfigs(t *testing.T) {
 }
 
 func TestIdentity(t *testing.T) {
-	user, group, ok := identity(http.Header{headerIdentityUser: {"hub:corp-ad:jane.doe@example.test"}, headerIdentityGroup: {"hub:viewers"}})
+	user, group, ok := identity(http.Header{api.HeaderIdentityUser: {"hub:corp-ad:jane.doe@example.test"}, api.HeaderIdentityGroup: {"hub:viewers"}})
 	require.True(t, ok)
 	require.Equal(t, "hub:corp-ad:jane.doe@example.test", user)
 	require.Equal(t, "hub:viewers", group)
 	for _, g := range []string{"hub:admins", "hub:operators", "hub:viewers"} {
-		_, _, ok := identity(http.Header{headerIdentityUser: {"hub:local:a"}, headerIdentityGroup: {g}})
+		_, _, ok := identity(http.Header{api.HeaderIdentityUser: {"hub:local:a"}, api.HeaderIdentityGroup: {g}})
 		require.True(t, ok, g)
 	}
 }
@@ -499,11 +499,11 @@ func TestK8sThroughTunnel(t *testing.T) {
 			switch g := pr.In.Header.Get("X-Test-Group"); g {
 			case "none":
 			case "":
-				pr.Out.Header.Set(headerIdentityUser, user)
-				pr.Out.Header.Set(headerIdentityGroup, group)
+				pr.Out.Header.Set(api.HeaderIdentityUser, user)
+				pr.Out.Header.Set(api.HeaderIdentityGroup, group)
 			default:
-				pr.Out.Header.Set(headerIdentityUser, user)
-				pr.Out.Header.Set(headerIdentityGroup, g)
+				pr.Out.Header.Set(api.HeaderIdentityUser, user)
+				pr.Out.Header.Set(api.HeaderIdentityGroup, g)
 			}
 		},
 	})

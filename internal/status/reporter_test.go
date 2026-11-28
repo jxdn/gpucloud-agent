@@ -139,7 +139,7 @@ func TestReportOverTLS(t *testing.T) {
 	url, ca := hub.startTLS(t)
 	cs := fakeCluster("v1.34.2", node("gpu-1", "4"), node("cpu-1", ""))
 
-	r, err := NewReporter(hub.opts(url, transport(t, ca)), NewCollector(cs, "v0.1.0-test"))
+	r, err := NewReporter(hub.opts(url, transport(t, ca)), NewCollector(cs, testNS, "v0.1.0-test"))
 	require.NoError(t, err)
 	require.NoError(t, r.Report(context.Background()))
 
@@ -154,10 +154,33 @@ func TestReportOverTLS(t *testing.T) {
 	require.Equal(t, "gpucloud-agent/v0.1.0-test", h.Get("User-Agent"))
 }
 
+// TestReportEndpoints: endpoint statuses and present endpoint IDs reach the
+// hub, and the hub's validation accepts them (spec 09 §9.3).
+func TestReportEndpoints(t *testing.T) {
+	hub := newFakeHub(t)
+	url, ca := hub.startTLS(t)
+	cs := fakeCluster("v1.34.2")
+	require.NoError(t, cs.Tracker().Add(managedDeployment(testNS, "inf-a", "ep-aaaaaaaaaa", 1, 1)))
+	require.NoError(t, cs.Tracker().Add(managedDeployment(testNS, "inf-old", "ep-dddddddddd", 1, 1)))
+	src := NewCollector(cs, testNS, "dev").WithSync(fixedSync{AppliedRevision: 3, EndpointIDs: []string{"ep-aaaaaaaaaa", "ep-bbbbbbbbbb"}})
+
+	r, err := NewReporter(hub.opts(url, transport(t, ca)), src)
+	require.NoError(t, err)
+	require.NoError(t, r.Report(context.Background()))
+	st, _ := hub.last()
+	require.Equal(t, int64(3), st.AppliedRevision)
+	require.Equal(t, []string{"ep-aaaaaaaaaa", "ep-dddddddddd"}, st.PresentEndpointIDs)
+	require.Equal(t, []api.EndpointStatus{
+		{ID: "ep-aaaaaaaaaa", Phase: api.PhaseReady, Replicas: 1, ReadyReplicas: 1},
+		{ID: "ep-bbbbbbbbbb", Phase: api.PhaseDeploying, Message: "creating deployment"},
+	}, st.Endpoints)
+	require.NoError(t, st.Validate())
+}
+
 func TestReportNeedsTheCA(t *testing.T) {
 	hub := newFakeHub(t)
 	url, _ := hub.startTLS(t)
-	r, err := NewReporter(hub.opts(url, transport(t, nil)), NewCollector(fakeCluster("v1.34.2"), "dev"))
+	r, err := NewReporter(hub.opts(url, transport(t, nil)), NewCollector(fakeCluster("v1.34.2"), testNS, "dev"))
 	require.NoError(t, err)
 	err = r.Report(context.Background())
 	require.ErrorContains(t, err, "certificate")
@@ -168,7 +191,7 @@ func TestPlainHTTPNeedsOptIn(t *testing.T) {
 	hub := newFakeHub(t)
 	srv := httptest.NewServer(hub)
 	t.Cleanup(srv.Close)
-	src := NewCollector(fakeCluster("v1.34.2"), "dev")
+	src := NewCollector(fakeCluster("v1.34.2"), testNS, "dev")
 
 	_, err := NewReporter(hub.opts(srv.URL, http.DefaultTransport), src)
 	require.ErrorContains(t, err, "must use https://")
@@ -183,7 +206,7 @@ func TestPlainHTTPNeedsOptIn(t *testing.T) {
 
 func TestNewReporterChecksOptions(t *testing.T) {
 	hub := newFakeHub(t)
-	src := NewCollector(fakeCluster("v1.34.2"), "dev")
+	src := NewCollector(fakeCluster("v1.34.2"), testNS, "dev")
 	good := hub.opts("https://hub.example.test", http.DefaultTransport)
 
 	o := good
@@ -213,7 +236,7 @@ func TestNewReporterChecksOptions(t *testing.T) {
 func TestReportErrors(t *testing.T) {
 	hub := newFakeHub(t)
 	url, ca := hub.startTLS(t)
-	src := NewCollector(fakeCluster("v1.34.2"), "dev")
+	src := NewCollector(fakeCluster("v1.34.2"), testNS, "dev")
 
 	// Wrong token: 401 is ErrTokenRejected.
 	o := hub.opts(url, transport(t, ca))
@@ -248,7 +271,7 @@ func TestReportDoesNotFollowRedirects(t *testing.T) {
 	t.Cleanup(srv.Close)
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 	hub := newFakeHub(t)
-	r, err := NewReporter(hub.opts(srv.URL, transport(t, ca)), NewCollector(fakeCluster("v1.34.2"), "dev"))
+	r, err := NewReporter(hub.opts(srv.URL, transport(t, ca)), NewCollector(fakeCluster("v1.34.2"), testNS, "dev"))
 	require.NoError(t, err)
 	err = r.Report(context.Background())
 	require.ErrorContains(t, err, "307")
@@ -294,7 +317,7 @@ func TestRunReportsPeriodically(t *testing.T) {
 	url, ca := hub.startTLS(t)
 	o := hub.opts(url, transport(t, ca))
 	o.Interval = 10 * time.Millisecond
-	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), "dev"))
+	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), testNS, "dev"))
 	require.NoError(t, err)
 	runReporter(t, r)
 	hub.wait(t, 3)
@@ -308,7 +331,7 @@ func TestRunBacksOffThenRecovers(t *testing.T) {
 	o := hub.opts(url, transport(t, ca))
 	o.Interval = time.Hour
 	o.Log = slog.New(slog.NewTextHandler(&logs, nil))
-	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), "dev"))
+	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), testNS, "dev"))
 	require.NoError(t, err)
 	r.minBackoff, r.maxBackoff = time.Millisecond, 4*time.Millisecond
 	runReporter(t, r)
@@ -326,7 +349,7 @@ func TestRunRetriesSlowlyWhenRejected(t *testing.T) {
 	o := hub.opts(url, transport(t, ca))
 	o.Token = ids.NewToken() // rejected
 	o.Log = slog.New(slog.NewTextHandler(&logs, nil))
-	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), "dev"))
+	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), testNS, "dev"))
 	require.NoError(t, err)
 	r.rejectedRetry = 5 * time.Millisecond
 	runReporter(t, r)
@@ -342,7 +365,7 @@ func TestTriggerReportsNow(t *testing.T) {
 	url, ca := hub.startTLS(t)
 	o := hub.opts(url, transport(t, ca))
 	o.Interval = time.Hour
-	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), "dev"))
+	r, err := NewReporter(o, NewCollector(fakeCluster("v1.34.2"), testNS, "dev"))
 	require.NoError(t, err)
 	runReporter(t, r)
 	hub.wait(t, 1)
