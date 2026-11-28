@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The status reporter uses `tunnel.HeaderClusterID` and `tunnel.HeaderAgentVersion` from
+  gpucloud-api instead of its own copies (`status.HeaderClusterID` and
+  `status.HeaderAgentVersion` are gone); the poller and the tunnel dialer already did.
 - T15: endpoint status. New pure `status.Compute` implements every row of spec 09 §9.6 in order
   (no Deployment → `Deploying`/`creating deployment`; `ImagePullBackOff`, `ErrImagePull`,
   `InvalidImageName`, `CreateContainerConfigError` → `Failed`; `CrashLoopBackOff` with ≥ 3

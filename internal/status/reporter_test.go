@@ -19,6 +19,7 @@ import (
 
 	"github.com/jxdn/gpucloud-api/api"
 	"github.com/jxdn/gpucloud-api/ids"
+	"github.com/jxdn/gpucloud-api/tunnel"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jxdn/gpucloud-agent/internal/config"
@@ -47,7 +48,7 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.Header.Get("Authorization") != "Bearer "+h.token || r.Header.Get(HeaderClusterID) != h.clusterID {
+	if r.Header.Get("Authorization") != "Bearer "+h.token || r.Header.Get(tunnel.HeaderClusterID) != h.clusterID {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -150,7 +151,7 @@ func TestReportOverTLS(t *testing.T) {
 		Endpoints: []api.EndpointStatus{}, PresentEndpointIDs: []string{},
 	}, st)
 	require.Equal(t, "application/json", h.Get("Content-Type"))
-	require.Equal(t, "v0.1.0-test", h.Get(HeaderAgentVersion))
+	require.Equal(t, "v0.1.0-test", h.Get(tunnel.HeaderAgentVersion))
 	require.Equal(t, "gpucloud-agent/v0.1.0-test", h.Get("User-Agent"))
 }
 

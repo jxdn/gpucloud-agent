@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jxdn/gpucloud-api/api"
+	"github.com/jxdn/gpucloud-api/tunnel"
 
 	retry "github.com/jxdn/gpucloud-agent/internal/backoff"
 	"github.com/jxdn/gpucloud-agent/internal/config"
@@ -28,12 +29,6 @@ const (
 	maxBackoff    = 30 * time.Second
 	rejectedRetry = 60 * time.Second // after a 401: the token won't fix itself
 	maxErrorBody  = 4 << 10
-)
-
-// Headers the hub's agent auth reads (spec 09 §7.1, §9.1).
-const (
-	HeaderClusterID    = "X-Hub-Cluster-ID"
-	HeaderAgentVersion = "X-Hub-Agent-Version"
 )
 
 // ErrTokenRejected means the hub answered 401: the agent token or cluster ID
@@ -192,8 +187,8 @@ func (r *Reporter) Report(ctx context.Context) error {
 		return fmt.Errorf("status: new request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
-	req.Header.Set(HeaderClusterID, r.clusterID)
-	req.Header.Set(HeaderAgentVersion, r.agentVersion)
+	req.Header.Set(tunnel.HeaderClusterID, r.clusterID)
+	req.Header.Set(tunnel.HeaderAgentVersion, r.agentVersion)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "gpucloud-agent/"+r.agentVersion)
 
