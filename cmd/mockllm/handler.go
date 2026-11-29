@@ -73,9 +73,21 @@ func (h *handler) models(w http.ResponseWriter, _ *http.Request) {
 // --- /v1/chat/completions ---
 
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
+	Model         string         `json:"model"`
+	Messages      []chatMessage  `json:"messages"`
+	Stream        bool           `json:"stream"`
+	StreamOptions *streamOptions `json:"stream_options"`
+}
+
+// streamOptions is OpenAI's "stream_options". OpenAI answers 400 when it is
+// set without "stream": true; the mock is lenient and ignores it instead.
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+// includeUsage reports whether a streamed reply should end with a usage chunk.
+func includeUsage(stream bool, o *streamOptions) bool {
+	return stream && o != nil && o.IncludeUsage
 }
 
 type chatMessage struct {
@@ -109,6 +121,7 @@ type chatChunk struct {
 	Created int64             `json:"created"`
 	Model   string            `json:"model"`
 	Choices []chatChunkChoice `json:"choices"`
+	Usage   json.RawMessage   `json:"usage,omitempty"` // see stream
 }
 
 type chatChunkChoice struct {
@@ -168,15 +181,25 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	h.stream(w, r, words, func(i int, piece string, finish *string) any {
+	var u *usage
+	if includeUsage(req.Stream, req.StreamOptions) {
+		v := newUsage(promptWords, len(words))
+		u = &v
+	}
+	h.stream(w, r, words, u, func(i int, piece string, finish *string, usageJSON json.RawMessage) any {
+		c := chatChunk{
+			ID: id, Object: "chat.completion.chunk", Created: created, Model: h.model,
+			Choices: []chatChunkChoice{}, Usage: usageJSON,
+		}
+		if i < 0 {
+			return c // the usage-only chunk
+		}
 		delta := chatDelta{Content: piece}
 		if i == 0 {
 			delta.Role = "assistant"
 		}
-		return chatChunk{
-			ID: id, Object: "chat.completion.chunk", Created: created, Model: h.model,
-			Choices: []chatChunkChoice{{Delta: delta, FinishReason: finish}},
-		}
+		c.Choices = append(c.Choices, chatChunkChoice{Delta: delta, FinishReason: finish})
+		return c
 	})
 }
 
@@ -209,9 +232,10 @@ func contentText(raw json.RawMessage) (string, error) {
 // --- /v1/completions ---
 
 type completionRequest struct {
-	Model  string          `json:"model"`
-	Prompt json.RawMessage `json:"prompt"`
-	Stream bool            `json:"stream"`
+	Model         string          `json:"model"`
+	Prompt        json.RawMessage `json:"prompt"`
+	Stream        bool            `json:"stream"`
+	StreamOptions *streamOptions  `json:"stream_options"`
 }
 
 type completionResponse struct {
@@ -221,6 +245,16 @@ type completionResponse struct {
 	Model   string             `json:"model"`
 	Choices []completionChoice `json:"choices"`
 	Usage   *usage             `json:"usage,omitempty"`
+}
+
+// completionChunk is one SSE event of a streamed completion.
+type completionChunk struct {
+	ID      string             `json:"id"`
+	Object  string             `json:"object"`
+	Created int64              `json:"created"`
+	Model   string             `json:"model"`
+	Choices []completionChoice `json:"choices"`
+	Usage   json.RawMessage    `json:"usage,omitempty"` // see stream
 }
 
 type completionChoice struct {
@@ -253,11 +287,20 @@ func (h *handler) completions(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	h.stream(w, r, words, func(_ int, piece string, finish *string) any {
-		return completionResponse{
+	var u *usage
+	if includeUsage(req.Stream, req.StreamOptions) {
+		v := newUsage(len(words), len(words))
+		u = &v
+	}
+	h.stream(w, r, words, u, func(i int, piece string, finish *string, usageJSON json.RawMessage) any {
+		c := completionChunk{
 			ID: id, Object: "text_completion", Created: created, Model: h.model,
-			Choices: []completionChoice{{Text: piece, FinishReason: finish}},
+			Choices: []completionChoice{}, Usage: usageJSON,
 		}
+		if i >= 0 {
+			c.Choices = append(c.Choices, completionChoice{Text: piece, FinishReason: finish})
+		}
+		return c
 	})
 }
 
@@ -284,7 +327,14 @@ func promptText(raw json.RawMessage) (string, error) {
 // "data: [DONE]". Every event is flushed at once. Pieces after the first carry
 // a leading space so the client can concatenate them. An empty reply still
 // sends one (empty) chunk so the client sees finish_reason "stop".
-func (h *handler) stream(w http.ResponseWriter, r *http.Request, words []string, chunk func(i int, piece string, finish *string) any) {
+//
+// chunk builds the event for word i and passes usage through as the chunk's
+// "usage" field. With u nil (no stream_options.include_usage) usage is nil and
+// the field is left out, so the stream is unchanged from before. With u set,
+// as OpenAI and vLLM do, every content chunk carries "usage": null, and after
+// the last one (the one with finish_reason) chunk(-1, "", nil, u) builds one
+// more event with "choices": [] and the full usage object, before [DONE].
+func (h *handler) stream(w http.ResponseWriter, r *http.Request, words []string, u *usage, chunk func(i int, piece string, finish *string, usageJSON json.RawMessage) any) {
 	if len(words) == 0 {
 		words = []string{""}
 	}
@@ -294,6 +344,10 @@ func (h *handler) stream(w http.ResponseWriter, r *http.Request, words []string,
 	hdr.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	var contentUsage json.RawMessage
+	if u != nil {
+		contentUsage = json.RawMessage("null")
+	}
 	rc := http.NewResponseController(w)
 	stop := "stop"
 	for i, word := range words {
@@ -308,9 +362,22 @@ func (h *handler) stream(w http.ResponseWriter, r *http.Request, words []string,
 		if i == len(words)-1 {
 			finish = &stop
 		}
-		data, err := json.Marshal(chunk(i, piece, finish))
+		data, err := json.Marshal(chunk(i, piece, finish, contentUsage))
 		if err != nil {
 			return // cannot happen: the chunk types always marshal
+		}
+		if !writeEvent(w, rc, data) {
+			return
+		}
+	}
+	if u != nil {
+		total, err := json.Marshal(u)
+		if err != nil {
+			return // cannot happen: usage always marshals
+		}
+		data, err := json.Marshal(chunk(-1, "", nil, total))
+		if err != nil {
+			return
 		}
 		if !writeEvent(w, rc, data) {
 			return

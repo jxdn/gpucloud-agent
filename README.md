@@ -119,6 +119,13 @@ messages or prompt give `400`, wrong methods `405`, unknown paths `404`, all wit
 OpenAI-shaped `{"error":{...}}` body. It listens on plain HTTP inside the pod (the agent's
 tunnel carries it); SIGTERM stops it gracefully, letting in-flight streams finish.
 
+Streams report usage like OpenAI and vLLM when asked (spec 12 M-g): with `"stream": true` and
+`"stream_options": {"include_usage": true}`, every content chunk carries `"usage": null`, and
+after the chunk with `finish_reason` one more chunk has `"choices": []` and the full `usage`
+(the same word counts as a normal response), then `data: [DONE]`. Without `include_usage` the
+stream has no `usage` key at all. `stream_options` without `"stream": true` is ignored (OpenAI
+would answer `400`).
+
 ## Container images
 
 `make images` builds `gpucloud-agent:dev` (`Dockerfile.agent`) and `gpucloud-mockllm:dev`

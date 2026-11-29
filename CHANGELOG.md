@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- U4 (spec 12 M-g): mockllm honours `stream_options.include_usage` on streamed
+  `/v1/chat/completions` and `/v1/completions`: content chunks carry `"usage": null` and a final
+  `"choices": []` chunk carries the word-count `usage` before `data: [DONE]`. Streams without it
+  are byte-for-byte unchanged; `stream_options` without `stream` is ignored.
+
 - Version skew (spec 11 §5): the tunnel dial, status reports and desired-state polls send
   `X-Hub-API-Version` (`tunnel.HeaderAPIVersion`, gpucloud-api v0.6.0) with the gpucloud-api
   version the agent was built with (`version.APIVersion()`). Workspace builds don't know it

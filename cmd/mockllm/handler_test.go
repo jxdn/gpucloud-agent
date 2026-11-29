@@ -275,3 +275,137 @@ func TestBadRequests(t *testing.T) {
 		})
 	}
 }
+
+// usageEvent is the shape both endpoints share for the include_usage checks:
+// "usage" stays raw so tests can tell absent, null and an object apart.
+type usageEvent struct {
+	Object  string            `json:"object"`
+	Choices []json.RawMessage `json:"choices"`
+	Usage   json.RawMessage   `json:"usage"`
+}
+
+func parseUsageEvents(t *testing.T, events []string) ([]usageEvent, []map[string]json.RawMessage) {
+	t.Helper()
+	parsed := make([]usageEvent, len(events))
+	raw := make([]map[string]json.RawMessage, len(events))
+	for i, ev := range events {
+		require.NoError(t, json.Unmarshal([]byte(ev), &parsed[i]), ev)
+		require.NoError(t, json.Unmarshal([]byte(ev), &raw[i]), ev)
+	}
+	return parsed, raw
+}
+
+func TestStreamIncludeUsage(t *testing.T) {
+	tests := []struct {
+		name, path, body, object string
+		words                    int
+		want                     usage
+	}{
+		{
+			name: "chat", path: "/v1/chat/completions", object: "chat.completion.chunk",
+			body: `{"stream":true,"stream_options":{"include_usage":true},"messages":[
+				{"role":"system","content":"be brief"},{"role":"user","content":"one two three"}]}`,
+			words: 3, want: usage{PromptTokens: 5, CompletionTokens: 3, TotalTokens: 8},
+		},
+		{
+			name: "chat empty reply", path: "/v1/chat/completions", object: "chat.completion.chunk",
+			body:  `{"stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"system","content":"x y"},{"role":"user","content":""}]}`,
+			words: 1, want: usage{PromptTokens: 2, CompletionTokens: 0, TotalTokens: 2},
+		},
+		{
+			name: "completions", path: "/v1/completions", object: "text_completion",
+			body:  `{"prompt":"red green blue yellow","stream":true,"stream_options":{"include_usage":true}}`,
+			words: 4, want: usage{PromptTokens: 4, CompletionTokens: 4, TotalTokens: 8},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := do(t, newHandler("echo", 0), http.MethodPost, tt.path, tt.body)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			events := sseEvents(t, rec.Body.String())
+			require.Len(t, events, tt.words+2, "content chunks, one usage chunk, [DONE]")
+			require.Equal(t, "[DONE]", events[len(events)-1])
+
+			parsed, raw := parseUsageEvents(t, events[:len(events)-1])
+			for i, ev := range parsed[:tt.words] {
+				require.Equal(t, tt.object, ev.Object)
+				require.Len(t, ev.Choices, 1, "content chunk %d", i)
+				require.Contains(t, raw[i], "usage", "content chunk %d has the usage key", i)
+				require.Equal(t, "null", string(raw[i]["usage"]), "content chunk %d", i)
+			}
+			last := parsed[tt.words-1].Choices[0]
+			require.Contains(t, string(last), `"finish_reason":"stop"`, "the usage chunk follows the finishing chunk")
+
+			final := parsed[tt.words]
+			require.Equal(t, tt.object, final.Object)
+			require.Equal(t, "[]", string(raw[tt.words]["choices"]), "choices is an empty array, not null")
+			var got usage
+			require.NoError(t, json.Unmarshal(final.Usage, &got))
+			require.Equal(t, tt.want, got)
+			require.JSONEq(t, string(raw[0]["id"]), string(raw[tt.words]["id"]), "the usage chunk shares the stream's id")
+
+			require.Len(t, rec.flushed, tt.words+2, "the usage chunk is flushed on its own")
+		})
+	}
+}
+
+// Without include_usage the stream has no "usage" key at all: no null on the
+// content chunks and no usage-only chunk.
+func TestStreamWithoutIncludeUsage(t *testing.T) {
+	for _, opts := range []string{``, `"stream_options":null,`, `"stream_options":{},`, `"stream_options":{"include_usage":false},`} {
+		for _, tt := range []struct{ path, body string }{
+			{"/v1/chat/completions", `{"stream":true,` + opts + `"messages":[{"role":"user","content":"a b c"}]}`},
+			{"/v1/completions", `{"stream":true,` + opts + `"prompt":"a b c"}`},
+		} {
+			t.Run(tt.path+" "+opts, func(t *testing.T) {
+				rec := do(t, newHandler("echo", 0), http.MethodPost, tt.path, tt.body)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				events := sseEvents(t, rec.Body.String())
+				require.Len(t, events, 4, "three content chunks, [DONE]")
+				_, raw := parseUsageEvents(t, events[:3])
+				for i, ev := range raw {
+					require.NotContains(t, ev, "usage", "chunk %d", i)
+				}
+				require.Contains(t, events[2], `"finish_reason":"stop"`)
+			})
+		}
+	}
+}
+
+// stream_options without "stream": true is ignored (OpenAI would answer 400):
+// the normal JSON response comes back with its usage.
+func TestStreamOptionsIgnoredWithoutStream(t *testing.T) {
+	rec := do(t, newHandler("echo", 0), http.MethodPost, "/v1/chat/completions",
+		`{"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi there"}]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	var chat chatResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &chat))
+	require.Equal(t, usage{PromptTokens: 2, CompletionTokens: 2, TotalTokens: 4}, chat.Usage)
+
+	rec = do(t, newHandler("echo", 0), http.MethodPost, "/v1/completions",
+		`{"stream":false,"stream_options":{"include_usage":true},"prompt":"hi there"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	var cmpl completionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cmpl))
+	require.Equal(t, &usage{PromptTokens: 2, CompletionTokens: 2, TotalTokens: 4}, cmpl.Usage)
+}
+
+// A client that goes away mid-stream gets no usage chunk (the hub then marks
+// the call unmetered, spec 12 §2).
+func TestStreamIncludeUsageClientGoesAway(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	body := `{"stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"a b c"}]}`
+	rec := doCtx(t, ctx, newHandler("echo", time.Hour), http.MethodPost, "/v1/chat/completions", body)
+	events := sseEvents(t, rec.Body.String())
+	require.Len(t, events, 1, "only the first chunk")
+	require.Contains(t, events[0], `"usage":null`)
+}
+
+func TestStreamOptionsBadType(t *testing.T) {
+	rec := do(t, newHandler("echo", 0), http.MethodPost, "/v1/completions",
+		`{"stream":true,"stream_options":{"include_usage":"yes"},"prompt":"a"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}
