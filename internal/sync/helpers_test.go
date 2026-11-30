@@ -72,15 +72,16 @@ func desiredState(t *testing.T, rev int64, objs ...*unstructured.Unstructured) a
 	return st
 }
 
-// newFakeDynamic is a fake dynamic client that knows Deployments and
-// Services and treats a server-side apply patch as create-or-replace, which
+// newFakeDynamic is a fake dynamic client that knows every kind the agent
+// applies (and pods) and treats a server-side apply patch as create-or-replace, which
 // is enough to check what the agent sends. (The stock fake can't apply to an
 // object that doesn't exist yet.)
 func newFakeDynamic(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	c := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		deployGVR: "DeploymentList",
-		svcGVR:    "ServiceList",
-	}, objs...)
+	listKinds := map[schema.GroupVersionResource]string{podsGVR: "PodList"}
+	for k, v := range kinds {
+		listKinds[v.gvr] = k + "List"
+	}
+	c := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objs...)
 	c.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		pa := a.(k8stesting.PatchActionImpl)
 		if pa.GetPatchType() != types.ApplyPatchType {
@@ -119,4 +120,14 @@ func actionsOf(c *dynamicfake.FakeDynamicClient, verb string) []k8stesting.Actio
 		}
 	}
 	return out
+}
+
+// checkObject runs the guard of an old-style desired state (the workloads
+// namespace only).
+func checkObject(raw json.RawMessage, workloads string) (*unstructured.Unstructured, error) {
+	g, err := newGuard(workloads, nil)
+	if err != nil {
+		return nil, err
+	}
+	return g.check(raw)
 }

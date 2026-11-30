@@ -210,6 +210,9 @@ func TestK8sRejectsIdentity(t *testing.T) {
 		"system:masters":   identityHeaders("hub:local:alice", "system:masters"),
 		"two in one value": identityHeaders("hub:local:alice", "hub:viewers,system:masters"),
 		"group case":       identityHeaders("hub:local:alice", "hub:Admins"),
+		"users case":       identityHeaders("hub:local:alice", "hub:Users"),
+		"singular user":    identityHeaders("hub:local:alice", "hub:user"),
+		"users and more":   identityHeaders("hub:local:alice", "hub:users,hub:admins"),
 		"empty group":      identityHeaders("hub:local:alice", ""),
 		"authenticated":    identityHeaders("hub:local:alice", "system:authenticated"),
 		"impersonate only": {"Impersonate-User", "hub:local:alice", "Impersonate-Group", "hub:admins"},
@@ -225,6 +228,22 @@ func TestK8sRejectsIdentity(t *testing.T) {
 	// The longest valid user name passes.
 	resp := get(t, http.DefaultClient, agent.URL+"/k8s/api/v1/pods", identityHeaders("hub:local:"+strings.Repeat("a", 256), "hub:viewers")...)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// Spec 13 §1.1: the agent accepts exactly api.AgentKubeGroups, which adds
+// hub:users (the user role, sent on pod endpoints only) to the three
+// kubectl groups.
+func TestK8sAcceptsAgentKubeGroups(t *testing.T) {
+	a := newAPIServer(t)
+	agent := newK8sAgent(t, a)
+	require.Len(t, api.AgentKubeGroups(), 4)
+	require.Contains(t, api.AgentKubeGroups(), api.KubeGroupUsers)
+	for _, g := range api.AgentKubeGroups() {
+		resp := get(t, http.DefaultClient, agent.URL+"/k8s/api/v1/namespaces/hub-u-abcdefghij/pods/pod-abcdefghij-0/log",
+			identityHeaders("hub:local:alice", g)...)
+		require.Equal(t, http.StatusOK, resp.StatusCode, g)
+		a.requireImpersonated(t, a.last(t), "hub:local:alice", g)
+	}
 }
 
 // A Connection header naming the impersonation headers must not make the

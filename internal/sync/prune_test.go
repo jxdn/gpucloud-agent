@@ -7,8 +7,8 @@ import (
 )
 
 func TestPlanPrune(t *testing.T) {
-	d := func(n string) objRef { return objRef{Kind: "Deployment", Name: n} }
-	s := func(n string) objRef { return objRef{Kind: "Service", Name: n} }
+	d := func(n string) objRef { return objRef{Kind: "Deployment", Namespace: ns, Name: n} }
+	s := func(n string) objRef { return objRef{Kind: "Service", Namespace: ns, Name: n} }
 	tests := []struct {
 		name              string
 		existing, desired []objRef

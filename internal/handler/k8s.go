@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/proxy"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/transport"
+
+	"github.com/jxdn/gpucloud-agent/internal/kubeid"
 )
 
 // Kube proxy (spec 09 §9.7, doc 10 §9.2): the hub sends /k8s/<apiserver
@@ -27,13 +28,16 @@ import (
 const k8sPrefix = "/k8s"
 
 // identityUserRe is a hub user: hub:<providerId>:<username> (doc 10 §9.2).
-var identityUserRe = regexp.MustCompile(`^hub:[a-z0-9-]+:[^,\s]{1,256}$`)
+var identityUserRe = kubeid.UserRe
 
 // isIdentityGroup reports whether g is one of the only groups the agent
-// impersonates (api.KubeGroups). The install manifest binds them to
-// cluster-admin, edit and view (doc 10 §9.3).
+// impersonates (api.AgentKubeGroups). The install manifest binds hub:admins,
+// hub:operators and hub:viewers to cluster-admin, edit and view (doc 10
+// §9.3); hub:users, sent only on pod endpoints, is bound to nothing: a pod's
+// owner gets access from the RoleBinding in their own namespace (spec 13
+// §1.1, §3.1).
 func isIdentityGroup(g string) bool {
-	return slices.Contains(api.KubeGroups(), g)
+	return slices.Contains(api.AgentKubeGroups(), g)
 }
 
 // newK8sProxy builds the /k8s/ handler for the apiserver in cfg (the

@@ -132,7 +132,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		Transport:         cfg.HubTransport(),
 		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
 		Log:               log,
-	}, status.NewCollector(kube, cfg.WorkloadsNamespace, version.Version).WithSync(poller))
+	}, status.NewCollector(kube, cfg.WorkloadsNamespace, version.Version).WithSync(poller).WithLog(log))
 	if err != nil {
 		return err
 	}

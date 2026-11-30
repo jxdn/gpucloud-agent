@@ -5,6 +5,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -40,12 +41,24 @@ type Collector struct {
 	agentVersion string
 	sync         SyncState        // nil until WithSync
 	now          func() time.Time // the clock for Compute; tests replace it
+	log          *slog.Logger
+	podsChk      podsCheck // cached podsSupported answer
 }
 
 // NewCollector returns a Collector that looks for the hub's workloads in
 // namespace (HUB_WORKLOADS_NAMESPACE). agentVersion goes into every report.
 func NewCollector(client kubernetes.Interface, namespace, agentVersion string) *Collector {
-	return &Collector{client: client, namespace: namespace, agentVersion: agentVersion, now: time.Now}
+	return &Collector{client: client, namespace: namespace, agentVersion: agentVersion, now: time.Now,
+		log: slog.New(slog.DiscardHandler)}
+}
+
+// WithLog sets the logger for the few things a report doesn't fail on
+// (the pods RBAC check, PVC events). It returns c.
+func (c *Collector) WithLog(log *slog.Logger) *Collector {
+	if log != nil {
+		c.log = log
+	}
+	return c
 }
 
 // WithSync makes every report carry the apply loop's applied revision and
@@ -62,24 +75,36 @@ func (c *Collector) WithSync(s SyncState) *Collector {
 // and, with WithSync, the applied revision, the apply error and the status of
 // each endpoint in the last applied desired state (Compute).
 //
+// When the agent's RBAC allows GPU pods (podsSupported, spec 13 §4.3) the
+// report also carries every node's GPU inventory, the StorageClasses, the
+// present pod IDs and pods namespaces, and the status of each GPU pod in
+// the last applied desired state. Without it (a cluster on an older install
+// manifest) those lists aren't made: the agent's RBAC couldn't read them.
+//
 // Any failed list fails the whole report: an empty presentEndpointIds would
-// tell the hub that endpoints being deleted are gone.
+// tell the hub that endpoints being deleted are gone, and an empty
+// presentPodIds would drop tombstones.
 func (c *Collector) Collect(ctx context.Context) (api.AgentStatus, error) {
 	v, err := c.client.Discovery().ServerVersionWithContext(ctx)
 	if err != nil {
 		return api.AgentStatus{}, fmt.Errorf("status: server version: %w", err)
 	}
-	nodes, gpus, err := c.countNodes(ctx)
+	nodes, err := c.listNodes(ctx)
 	if err != nil {
 		return api.AgentStatus{}, err
+	}
+	gpus := 0
+	for i := range nodes {
+		gpus += NodeGPUs(&nodes[i])
 	}
 	st := api.AgentStatus{
 		AgentVersion:       c.agentVersion,
 		KubernetesVersion:  v.GitVersion,
-		NodeCount:          nodes,
+		NodeCount:          len(nodes),
 		GPUAllocatable:     gpus,
 		Endpoints:          []api.EndpointStatus{},
 		PresentEndpointIDs: []string{},
+		PodsSupported:      c.podsSupported(ctx),
 	}
 	// Read the sync state before listing: the list then shows at least what
 	// the applied revision pruned, so the hub never sees an applied revision
@@ -98,6 +123,11 @@ func (c *Collector) Collect(ctx context.Context) (api.AgentStatus, error) {
 	}
 	sort.Strings(st.PresentEndpointIDs)
 
+	if st.PodsSupported {
+		if err := c.collectPods(ctx, &st, nodes, sync.Pods); err != nil {
+			return api.AgentStatus{}, err
+		}
+	}
 	if len(sync.EndpointIDs) == 0 {
 		return st, nil
 	}
@@ -160,20 +190,18 @@ func (c *Collector) pods(ctx context.Context) (map[string][]corev1.Pod, error) {
 	}
 }
 
-// countNodes lists nodes page by page and sums their allocatable GPUs.
-func (c *Collector) countNodes(ctx context.Context) (nodes, gpus int, err error) {
+// listNodes lists nodes page by page.
+func (c *Collector) listNodes(ctx context.Context) ([]corev1.Node, error) {
+	var out []corev1.Node
 	opts := metav1.ListOptions{Limit: pageSize}
 	for {
 		list, err := c.client.CoreV1().Nodes().List(ctx, opts)
 		if err != nil {
-			return 0, 0, fmt.Errorf("status: list nodes: %w", err)
+			return nil, fmt.Errorf("status: list nodes: %w", err)
 		}
-		for i := range list.Items {
-			nodes++
-			gpus += NodeGPUs(&list.Items[i])
-		}
+		out = append(out, list.Items...)
 		if list.Continue == "" {
-			return nodes, gpus, nil
+			return out, nil
 		}
 		opts.Continue = list.Continue
 	}

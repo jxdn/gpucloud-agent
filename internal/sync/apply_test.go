@@ -65,9 +65,10 @@ func TestApplyServerSide(t *testing.T) {
 	st := desiredState(t, 3, deployment("inf-a", "ep-aaaaaaaaaa"), service("inf-a", "ep-aaaaaaaaaa"))
 	require.NoError(t, a.Apply(context.Background(), st))
 
+	// Services are applied before Deployments (spec 13 §4.2 order).
 	patches := actionsOf(c, "patch")
 	require.Len(t, patches, 2)
-	for i, gvr := range []schema.GroupVersionResource{deployGVR, svcGVR} {
+	for i, gvr := range []schema.GroupVersionResource{svcGVR, deployGVR} {
 		pa := patches[i].(k8stesting.PatchActionImpl)
 		require.Equal(t, gvr, pa.GetResource())
 		require.Equal(t, ns, pa.GetNamespace())
@@ -76,7 +77,7 @@ func TestApplyServerSide(t *testing.T) {
 		require.Equal(t, "hub-agent", pa.GetPatchOptions().FieldManager)
 		require.NotNil(t, pa.GetPatchOptions().Force)
 		require.True(t, *pa.GetPatchOptions().Force)
-		require.JSONEq(t, string(st.Objects[i]), string(pa.GetPatch()), "the full object, TypeMeta included")
+		require.JSONEq(t, string(st.Objects[1-i]), string(pa.GetPatch()), "the full object, TypeMeta included")
 	}
 	require.True(t, exists(t, c, deployGVR, ns, "inf-a"))
 	require.True(t, exists(t, c, svcGVR, ns, "inf-a"))
@@ -162,7 +163,7 @@ func TestApplyRejectsStateForAnotherNamespace(t *testing.T) {
 func TestApplyRejectsDuplicates(t *testing.T) {
 	c := newFakeDynamic()
 	err := NewApplier(c, ns, nil).Apply(context.Background(), desiredState(t, 5, deployment("inf-a", "ep-aaaaaaaaaa"), deployment("inf-a", "ep-aaaaaaaaaa")))
-	require.ErrorContains(t, err, "Deployment/inf-a appears twice")
+	require.ErrorContains(t, err, "Deployment/hub-workloads/inf-a appears twice")
 	require.ErrorContains(t, err, "prune skipped")
 	require.Len(t, actionsOf(c, "patch"), 1)
 }
@@ -176,7 +177,7 @@ func TestApplyContinuesAfterErrors(t *testing.T) {
 	})
 	err := NewApplier(c, ns, nil).Apply(context.Background(), desiredState(t, 6,
 		deployment("inf-a", "ep-aaaaaaaaaa"), service("inf-a", "ep-aaaaaaaaaa"), service("inf-b", "ep-bbbbbbbbbb")))
-	require.ErrorContains(t, err, "apply Deployment/inf-a")
+	require.ErrorContains(t, err, "apply Deployment/hub-workloads/inf-a")
 	require.ErrorContains(t, err, "quota")
 	require.True(t, exists(t, c, svcGVR, ns, "inf-a"))
 	require.True(t, exists(t, c, svcGVR, ns, "inf-b"))
@@ -197,7 +198,7 @@ func TestPruneErrors(t *testing.T) {
 	c.PrependReactor("delete", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, boom })
 	err = NewApplier(c, ns, nil).Apply(context.Background(), api.DesiredState{Namespace: ns})
 	require.ErrorIs(t, err, boom)
-	require.ErrorContains(t, err, "prune Deployment/inf-old")
+	require.ErrorContains(t, err, "prune Deployment/hub-workloads/inf-old")
 	require.False(t, exists(t, c, svcGVR, ns, "inf-old"), "the other deletes still happen")
 
 	c = newFakeDynamic(deployment("inf-old", "ep-oooooooooo"))
@@ -227,9 +228,9 @@ func TestListManagedSkipsTerminatingAndPages(t *testing.T) {
 		}
 		return true, list, nil
 	})
-	got, err := NewApplier(c, ns, nil).listManaged(context.Background())
+	got, err := NewApplier(c, ns, nil).listManaged(context.Background(), ns, []string{"Deployment"})
 	require.NoError(t, err)
-	require.Equal(t, []objRef{{"Deployment", "inf-a"}, {"Deployment", "inf-b"}}, got)
+	require.Equal(t, []objRef{{"Deployment", ns, "inf-a"}, {"Deployment", ns, "inf-b"}}, got)
 	require.Equal(t, []string{"", "page-2"}, conts)
 }
 

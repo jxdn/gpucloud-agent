@@ -1,7 +1,9 @@
 // Package sync keeps the cluster in line with the hub's desired state (spec
-// 09 §9.2, §9.5): it long-polls GET /agent/v1/desired, server-side applies
-// the Deployments and Services it receives in the workloads namespace, and
-// prunes the managed objects that are no longer wanted.
+// 09 §9.2, §9.5, spec 13 §4.2): it long-polls GET /agent/v1/desired,
+// server-side applies the objects it receives (endpoints in the workloads
+// namespace, GPU pods in per-user hub-u-* namespaces), restarts pods,
+// prunes the managed objects that are no longer wanted, and carries out
+// tombstones for PVCs and namespaces.
 package sync
 
 import (
@@ -63,6 +65,9 @@ type State struct {
 	// EndpointIDs are the endpoint IDs in the last fully applied desired
 	// state, sorted.
 	EndpointIDs []string
+	// Pods are the GPU pods in the last fully applied desired state, sorted
+	// by ID (spec 13 §4.4).
+	Pods []PodRef
 }
 
 // PollerOptions configure a Poller.
@@ -159,6 +164,7 @@ func (p *Poller) State() State {
 	defer p.mu.Unlock()
 	st := p.state
 	st.EndpointIDs = append([]string(nil), st.EndpointIDs...)
+	st.Pods = append([]PodRef(nil), st.Pods...)
 	return st
 }
 
@@ -222,7 +228,7 @@ func (p *Poller) apply(ctx context.Context, st api.DesiredState) bool {
 	}
 	p.mu.Lock()
 	if err == nil {
-		p.state = State{AppliedRevision: st.Revision, EndpointIDs: endpointIDs(st)}
+		p.state = State{AppliedRevision: st.Revision, EndpointIDs: endpointIDs(st), Pods: podRefs(st)}
 	} else {
 		p.state.ApplyError = applyErrorText(err)
 	}

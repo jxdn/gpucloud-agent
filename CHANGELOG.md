@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- P1-2 GPU pods (gpucloud-api v0.9.0):
+  - The kube proxy accepts `hub:users` (`api.AgentKubeGroups`).
+  - The applier handles `namespaces`: Namespace, RoleBinding (`hub-pod-user` only), NetworkPolicy,
+    PVC and StatefulSet in `hub-u-*` namespaces, applied namespaces first. A guard rejects host
+    access, privileged containers and added capabilities.
+  - Restarts delete `<podId>-0` with a UID precondition.
+  - Prune is namespace-aware and never deletes PVCs or Namespaces. PVC and namespace tombstones
+    are applied instead (the StatefulSet goes first; a namespace only once it holds no PVC).
+  - A desired state without `namespaces` manages hub-workloads only, as before.
+  - Status reports add `podsSupported` (SSAR, cached 5 min), node GPU inventory with allocated
+    GPUs, StorageClasses, `presentPodIds`, `presentNamespaces` and pod phases (`ComputePod`).
+    These are only collected once the install manifest's new RBAC is in place.
+
 - U4 (spec 12 M-g): mockllm honours `stream_options.include_usage` on streamed
   `/v1/chat/completions` and `/v1/completions`: content chunks carry `"usage": null` and a final
   `"choices": []` chunk carries the word-count `usage` before `data: [DONE]`. Streams without it

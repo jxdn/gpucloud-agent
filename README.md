@@ -25,7 +25,8 @@ Add cluster dialog. It only dials out to the hub: nothing on the hub side connec
   In-cluster requests never use `HTTPS_PROXY`.
 - Inside the tunnel the hub also calls `/k8s/{apiserver path}`, the kube proxy (doc 10 §9.2).
   The hub sends the caller as `X-Hub-Identity-User` (`hub:<providerId>:<username>`) and
-  `X-Hub-Identity-Group` (`hub:admins`, `hub:operators` or `hub:viewers`); a missing, repeated or
+  `X-Hub-Identity-Group` (`hub:admins`, `hub:operators`, `hub:viewers`, or `hub:users` on GPU pod
+  endpoints, which is bound to nothing cluster-wide); a missing, repeated or
   invalid value is `403` and nothing reaches the apiserver. The agent removes any client
   `Authorization`, `Impersonate-*` and `X-Hub-Identity-*` headers, sets `Impersonate-User` and
   `Impersonate-Group`, and forwards to the apiserver from its in-cluster config with its
@@ -94,6 +95,27 @@ kubectl get pods -A --watch               # events arrive as they happen
 As a viewer, reads work and `kubectl delete`, `exec` and `port-forward` are refused by the
 cluster (`Forbidden ... User "hub:local:<viewer>"`). The hub records `k8s.request` events for
 `exec`, `port-forward` and other mutating calls (`GET /api/v1/events?type=k8s.request`, admin).
+
+## GPU pods
+
+The agent also runs GPU pods (StatefulSet + PVC + Service in a per-user `hub-u-<userId>`
+namespace). The desired state then lists the managed namespaces, PVC and namespace tombstones,
+and restarts.
+
+- **Apply:** namespaces are created first. Objects are checked by a guard: allowed kinds,
+  managed namespaces only, the owner's `hub-pod-user` RoleBinding, no host namespaces,
+  `hostPath`, privileged containers or added capabilities.
+- **Prune:** StatefulSets, Services, NetworkPolicies and RoleBindings are pruned by absence.
+  PVCs and Namespaces never are; they go only by tombstone. A StatefulSet is deleted before its
+  PVC, and a namespace only once no PVC is left.
+- **Report:** each report adds every node's GPU inventory (GPU Feature Discovery labels,
+  allocatable and allocated GPUs), the StorageClasses, the present pod IDs and namespaces, and
+  each pod's phase.
+
+**Upgrade note:** clusters installed before GPU pods must re-apply `install.yaml` from the portal
+to get the new RBAC. Until they do, the agent reports `podsSupported: false` (checked with a
+SelfSubjectAccessReview every 5 minutes). It keeps serving endpoints as before, and the hub hides
+that cluster's GPU offers.
 
 ## mockllm
 

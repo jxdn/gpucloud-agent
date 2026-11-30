@@ -65,6 +65,27 @@ func TestHubRenderedStateApplies(t *testing.T) {
 	require.Empty(t, actionsOf(c, "delete"))
 }
 
+// Spec 13 §4.2: a hub without GPU pods sends no namespaces, tombstones or
+// restarts. Such a state still applies exactly as before: only Deployments
+// and Services, only in the workloads namespace, and prune lists nothing
+// else (no pods namespaces, no kinds the old install manifest can't read).
+func TestOldStyleStateAppliesAsBefore(t *testing.T) {
+	st := loadHubState(t)
+	require.Nil(t, st.Namespaces)
+	require.Nil(t, st.DeletePVCs)
+	require.Nil(t, st.DeleteNamespaces)
+	require.Nil(t, st.RestartPods)
+	require.Empty(t, podRefs(st))
+
+	c := newFakeDynamic(podNamespace(podNS), statefulSet(podNS, podA, 1, nil))
+	require.NoError(t, NewApplier(c, ns, nil).Apply(context.Background(), st))
+	for _, a := range c.Actions() {
+		require.Equal(t, ns, a.GetNamespace(), "%s %s", a.GetVerb(), a.GetResource())
+		require.Contains(t, []string{"deployments", "services"}, a.GetResource().Resource, a.GetVerb())
+	}
+	require.True(t, exists(t, c, stsGVR, podNS, podA), "pods namespaces are not this hub's")
+}
+
 // Every rendered object is a valid apps/v1 Deployment or v1 Service with
 // no unknown fields, and the pieces the agent, the status collector and the
 // hub's /ep proxy depend on line up.
