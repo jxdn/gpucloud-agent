@@ -46,7 +46,8 @@ type PodInputs struct {
 //  3. no StatefulSet: Pending, "creating"
 //  4. PVC Pending, the pod unscheduled (or scheduled over 2 min ago), and
 //     the latest PVC event isn't WaitForFirstConsumer: Pending, "waiting
-//     for disk: <event>"
+//     for disk: <event>"; scheduled over 2 min ago with no events left:
+//     Pending, "waiting for disk (PVC still Pending)"
 //  5. PodScheduled=False, Unschedulable: Pending, "waiting for a free GPU:
 //     <message>", naming the disk's node if the PVC has one
 //  6. a container waiting InvalidImageName or CreateContainerConfigError: Failed
@@ -88,8 +89,14 @@ func podPhase(in PodInputs, scheduledAt *time.Time, now time.Time) (api.PodPhase
 		return api.PodPending, "creating"
 	}
 	if diskWait(in, scheduledAt, now) {
-		if ev := latestEvent(in.PVCEvents); ev != nil && ev.Reason != reasonWaitForFirstConsumer {
+		ev := latestEvent(in.PVCEvents)
+		switch {
+		case ev != nil && ev.Reason != reasonWaitForFirstConsumer:
 			return api.PodPending, "waiting for disk: " + diskEventMessage(in.PVCEvents, ev)
+		case ev == nil && scheduledAt != nil:
+			// Scheduled over 2 minutes ago and the events have expired:
+			// still the disk, not the image.
+			return api.PodPending, "waiting for disk (PVC still Pending)"
 		}
 	}
 	if p == nil {

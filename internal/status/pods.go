@@ -23,6 +23,17 @@ import (
 // podsCheckTTL is how long a podsSupported answer is reused.
 const podsCheckTTL = 5 * time.Minute
 
+// Report caps (api.AgentStatus.Validate). Nodes and StorageClasses over the
+// cap are cut, sorted by name, with a warning: they only feed offers. Pod
+// lists are never cut: a partial presentPodIds or presentNamespaces would
+// make the hub drop tombstones, so over the cap the report fails. Variables
+// so tests can lower them.
+var (
+	maxNodes          = api.MaxStatusNodes
+	maxStorageClasses = api.MaxStatusStorageClasses
+	maxPods           = api.MaxStatusPods
+)
+
 // nodeLocalProvisioners are provisioners whose volumes live on one node
 // (spec 13 §4.1). A hint for the offer card and the Pending message.
 var nodeLocalProvisioners = map[string]bool{
@@ -325,8 +336,18 @@ func (c *Collector) collectPods(ctx context.Context, st *api.AgentStatus, nodes 
 		st.Nodes = append(st.Nodes, nodeInventory(&nodes[i], allocated[nodes[i].Name]))
 	}
 	sort.Slice(st.Nodes, func(i, j int) bool { return st.Nodes[i].Name < st.Nodes[j].Name })
+	if len(st.Nodes) > maxNodes {
+		c.log.Warn("too many nodes for one report: the rest are left out of GPU offers",
+			slog.Int("nodes", len(st.Nodes)), slog.Int("reported", maxNodes))
+		st.Nodes = st.Nodes[:maxNodes]
+	}
 	if st.StorageClasses, err = c.storageClasses(ctx); err != nil {
 		return err
+	}
+	if len(st.StorageClasses) > maxStorageClasses {
+		c.log.Warn("too many StorageClasses for one report: the rest are left out",
+			slog.Int("storageclasses", len(st.StorageClasses)), slog.Int("reported", maxStorageClasses))
+		st.StorageClasses = st.StorageClasses[:maxStorageClasses]
 	}
 	objs, err := c.podObjects(ctx)
 	if err != nil {
@@ -337,6 +358,9 @@ func (c *Collector) collectPods(ctx context.Context, st *api.AgentStatus, nodes 
 		st.PresentPodIDs = append(st.PresentPodIDs, id)
 	}
 	sort.Strings(st.PresentPodIDs)
+	if n := max(len(st.PresentPodIDs), len(st.PresentNamespaces), len(pods)); n > maxPods {
+		return fmt.Errorf("status: %d GPU pods or pods namespaces, over the report's limit of %d: not reporting a partial list", n, maxPods)
+	}
 
 	if len(pods) == 0 {
 		return nil

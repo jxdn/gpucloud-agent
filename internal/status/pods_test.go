@@ -209,3 +209,32 @@ func TestCollectPodsErrors(t *testing.T) {
 		})
 	}
 }
+
+// Nodes and StorageClasses over the cap are cut by name; pod lists over it
+// fail the report instead.
+func TestCollectPodsCaps(t *testing.T) {
+	defer func(n, s, p int) { maxNodes, maxStorageClasses, maxPods = n, s, p }(maxNodes, maxStorageClasses, maxPods)
+	maxNodes, maxStorageClasses, maxPods = 2, 1, 1
+	cs := fakeCluster("v1.34.2", node("c", ""), node("a", ""), node("b", ""))
+	for _, o := range []runtime.Object{
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "z"}, Provisioner: "p"},
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "y"}, Provisioner: "p"},
+		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "hub-u-abcdefghij", Name: "pod-aaaaaaaaaa-data", Labels: podObjLabels("pod-aaaaaaaaaa")}},
+	} {
+		require.NoError(t, cs.Tracker().Add(o))
+	}
+	var ssar int
+	allowSSAR(cs, true, &ssar)
+	st, err := NewCollector(cs, testNS, "dev").Collect(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 3, st.NodeCount)
+	require.Equal(t, []string{"a", "b"}, []string{st.Nodes[0].Name, st.Nodes[1].Name})
+	require.Len(t, st.Nodes, 2)
+	require.Equal(t, []api.StorageClassInfo{{Name: "y", Provisioner: "p"}}, st.StorageClasses)
+
+	require.NoError(t, cs.Tracker().Add(&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "hub-u-abcdefghij", Name: "pod-bbbbbbbbbb", Labels: podObjLabels("pod-bbbbbbbbbb")}}))
+	c := NewCollector(cs, testNS, "dev")
+	_, err = c.Collect(context.Background())
+	require.ErrorContains(t, err, "not reporting a partial list")
+}
