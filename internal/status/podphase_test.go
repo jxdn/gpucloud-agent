@@ -49,6 +49,7 @@ func TestComputePod(t *testing.T) {
 		pvcEvent(corev1.EventTypeWarning, "ProvisioningFailed", "storageclass \"fast\" not found", 2*time.Minute),
 	}
 	wffc := []corev1.Event{pvcEvent(corev1.EventTypeNormal, "WaitForFirstConsumer", "waiting for first consumer", time.Minute)}
+	wfps := []corev1.Event{pvcEvent(corev1.EventTypeNormal, "WaitForPodScheduled", "waiting for pod to be scheduled", time.Minute)}
 	tests := []struct {
 		name  string
 		in    PodInputs
@@ -76,6 +77,8 @@ func TestComputePod(t *testing.T) {
 			Pod: gpuPod(time.Minute, waiting("ContainerCreating", "", 0)), PVC: pendingPVC(""), PVCEvents: provFail},
 			api.PodPulling, "pulling image or starting (1m)"},
 		{"4 not on WaitForFirstConsumer: 5 applies", PodInputs{DesiredReplicas: 1, StatefulSet: sts, Pod: &unsched, PVC: pendingPVC(""), PVCEvents: wffc},
+			api.PodPending, "waiting for a free GPU: 0/1 nodes are available: 1 Insufficient nvidia.com/gpu."},
+		{"4 not on WaitForPodScheduled (local-path): 5 applies", PodInputs{DesiredReplicas: 1, StatefulSet: sts, Pod: &unsched, PVC: pendingPVC(""), PVCEvents: wfps},
 			api.PodPending, "waiting for a free GPU: 0/1 nodes are available: 1 Insufficient nvidia.com/gpu."},
 		// 5
 		{"5 unschedulable", PodInputs{DesiredReplicas: 1, StatefulSet: sts, Pod: &unsched, PVC: bound},

@@ -26,7 +26,12 @@ const (
 
 // reasonWaitForFirstConsumer is the PVC event of a volume that binds only
 // once its pod is scheduled: waiting, not a disk problem.
-const reasonWaitForFirstConsumer = "WaitForFirstConsumer"
+// reasonWaitForPodScheduled is the same wait as some provisioners report it
+// (local-path): the pod isn't scheduled yet, so it's not the disk either.
+const (
+	reasonWaitForFirstConsumer = "WaitForFirstConsumer"
+	reasonWaitForPodScheduled  = "WaitForPodScheduled"
+)
 
 // PodInputs is what ComputePod looks at for one GPU pod (spec 13 §4.4).
 type PodInputs struct {
@@ -91,7 +96,7 @@ func podPhase(in PodInputs, scheduledAt *time.Time, now time.Time) (api.PodPhase
 	if diskWait(in, scheduledAt, now) {
 		ev := latestEvent(in.PVCEvents)
 		switch {
-		case ev != nil && ev.Reason != reasonWaitForFirstConsumer:
+		case ev != nil && ev.Reason != reasonWaitForFirstConsumer && ev.Reason != reasonWaitForPodScheduled:
 			return api.PodPending, "waiting for disk: " + diskEventMessage(in.PVCEvents, ev)
 		case ev == nil && scheduledAt != nil:
 			// Scheduled over 2 minutes ago and the events have expired:
