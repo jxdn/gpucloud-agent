@@ -92,7 +92,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if err != nil {
 		return err
 	}
-	h, err := handler.New(handler.Options{Namespace: cfg.WorkloadsNamespace, Kube: kubeCfg, Logger: log})
+	h, err := handler.New(handler.Options{Namespace: cfg.WorkloadsNamespace, Kube: kubeCfg, Logger: log,
+		PodServices: handler.NewPodServices(ctx, kube)})
 	if err != nil {
 		return err
 	}

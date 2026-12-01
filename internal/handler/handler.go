@@ -20,7 +20,8 @@ const (
 
 // Options configure the handler.
 type Options struct {
-	// Namespace is HUB_WORKLOADS_NAMESPACE: the only namespace /svc/ reaches.
+	// Namespace is HUB_WORKLOADS_NAMESPACE, which /svc/ reaches (as well as
+	// hub-managed Services in GPU pod namespaces, through PodServices).
 	Namespace string
 
 	// ServiceTarget returns the host:port to dial for a service. nil =
@@ -32,6 +33,10 @@ type Options struct {
 	// ServiceAccount credentials: the in-cluster config in production, a
 	// fake apiserver in tests. Required.
 	Kube *rest.Config
+
+	// PodServices finds hub-managed Services in GPU pod namespaces for
+	// /svc/ (NewPodServices). nil: /svc/ to pod namespaces answers 503.
+	PodServices PodServices
 
 	Logger *slog.Logger // nil = discard
 }
@@ -48,6 +53,7 @@ func New(opts Options) (http.Handler, error) {
 	}
 	svc := &svcProxy{
 		namespace: opts.Namespace,
+		pods:      opts.PodServices,
 		target:    target,
 		log:       log,
 		transport: serviceTransport(),
