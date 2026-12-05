@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.1.0 (2026-12-05)
+
+- REL-1: release workflow (`.github/workflows/release.yaml`): a tag `v0.x.y` pushes the images to
+  `ghcr.io/jxdn` for linux/amd64 and linux/arm64, each built on a native runner and joined into one tag.
+
 - P1-2 GPU pods (gpucloud-api v0.9.0):
   - The kube proxy accepts `hub:users` (`api.AgentKubeGroups`).
   - The applier handles `namespaces`: Namespace, RoleBinding (`hub-pod-user` only), NetworkPolicy,

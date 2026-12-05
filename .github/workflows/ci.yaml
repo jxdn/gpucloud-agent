@@ -23,7 +23,7 @@ jobs:
       - run: make build
 
   # Multi-arch image build (T23): build only, nothing is pushed. Pushing to
-  # GHCR on tags (doc 11 §6) comes with the release workflow.
+  # GHCR on tags (doc 11 §5) is release.yaml.
   images:
     runs-on: ubuntu-24.04
     steps:
